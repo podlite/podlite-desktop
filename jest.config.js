@@ -12,7 +12,7 @@ module.exports = {
   moduleNameMapper: {
     '\\.(jpg|jpeg|png|gif|eot|otf|webp|svg|ttf|woff|woff2|mp4|webm|wav|mp3|m4a|aac|oga)$': '<rootDir>/t/fileMock.js',
     '\\.(s?css|less)$': '<rootDir>/t/styleMock.js',
-    electron: '<rootDir>/t/electron.js',
+    '^electron$': '<rootDir>/t/electron.js',
     // jest 26 does not read this package's exports map and picks its esm source
     '^@marijn/find-cluster-break$': '<rootDir>/node_modules/@marijn/find-cluster-break/dist/index.cjs',
   },

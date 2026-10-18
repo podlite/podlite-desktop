@@ -3,6 +3,8 @@
 =begin pod :released-in<upcoming>
 =head2 Upcoming
 
+=item opening a file that cannot be read, such as an online-only cloud file or one whose access was revoked, shows a message instead of closing the app
+
 =end pod
 
 =begin pod :released-in<0.9.0>

@@ -13,6 +13,21 @@ const MARKDOWN_EXTENSIONS = ['.md', '.markdown', '.mkdn', '.mkd', '.mdown']
 const fileTypeFromPath = (filePath: string): 'podlite' | 'markdown' =>
   MARKDOWN_EXTENSIONS.includes(path.extname(filePath).toLowerCase()) ? 'markdown' : 'podlite'
 
+type ReadResult = { content: string } | { error: NodeJS.ErrnoException }
+
+const readDocument = (filePath: string): ReadResult => {
+  try {
+    return { content: fs.readFileSync(filePath, { encoding: 'utf8' }) }
+  } catch (error) {
+    return { error }
+  }
+}
+
+const describeReadError = (error: NodeJS.ErrnoException): string =>
+  error.code === 'ETIMEDOUT'
+    ? `${error.message}\n\nIf the file is stored online only, download it and open it again.`
+    : error.message
+
 export interface EditorSessionState {
   cursorOffset?: number
   scrollTop?: number
@@ -58,7 +73,6 @@ export class Window extends EventEmitter {
         contextIsolation: false,
         spellcheck: true,
         webSecurity: false,
-        enableRemoteModule: true,
       },
       x: options.bounds?.x,
       y: options.bounds?.y,
@@ -139,9 +153,12 @@ export class Window extends EventEmitter {
     })
 
     const importMarkdownFile = filePath => {
-      this.browserWindow.webContents.send('importMarkdown', {
-        content: fs.readFileSync(filePath, { encoding: 'utf8' }),
-      })
+      const result = readDocument(filePath)
+      if ('error' in result) {
+        this.showOpenError(filePath, result.error)
+        return
+      }
+      this.browserWindow.webContents.send('importMarkdown', { content: result.content })
     }
     this.browserWindow.webContents.on('before-input-event', (event, input) => {
       if (
@@ -286,12 +303,19 @@ export class Window extends EventEmitter {
         try {
           const stat = fs.statSync(filePath)
           if (stat.isDirectory()) return
-        } catch (e) {
+        } catch (error) {
+          // a file that no longer exists, e.g. one left in the saved session, is skipped without a dialog
+          if (error.code !== 'ENOENT') this.showOpenError(filePath, error)
+          return
+        }
+        const result = readDocument(filePath)
+        if ('error' in result) {
+          this.showOpenError(filePath, result.error)
           return
         }
         this.filePath = filePath
         this.browserWindow.webContents.send('file', {
-          content: fs.readFileSync(filePath, { encoding: 'utf8' }),
+          content: result.content,
           filePath,
           fileType: fileTypeFromPath(filePath),
           editorState: this.editorState,
@@ -303,5 +327,17 @@ export class Window extends EventEmitter {
   }
   isExist() {
     return this.browserWindow && !this.browserWindow.isDestroyed()
+  }
+
+  private showOpenError(filePath: string, error: NodeJS.ErrnoException) {
+    console.warn('cannot open file:', filePath, error.message)
+    const { dialog } = require('electron')
+    dialog
+      .showMessageBox(this.browserWindow, {
+        type: 'error',
+        message: `Cannot open ${path.basename(filePath)}`,
+        detail: describeReadError(error),
+      })
+      .catch(() => {})
   }
 }
