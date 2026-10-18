@@ -118,6 +118,12 @@ describe('waitDrawn does not wait for what is final', () => {
     expect(c.now()).toBe(10000)
   })
 
+  it('a raw pre > code written in the document waits until the limit, as one being highlighted', async () => {
+    const c = clock()
+    expect(await waitDrawn(doc('<pre><code>raw</code></pre>'), { sleep: c.sleep })).toEqual(['code 1'])
+    expect(c.now()).toBe(10000)
+  })
+
   it('a limit that is not a multiple of the step is kept exactly', async () => {
     const c = clock()
     expect(await waitDrawn(doc('<span class="f-code"></span>'), { sleep: c.sleep, limitMs: 10001 })).toEqual([
