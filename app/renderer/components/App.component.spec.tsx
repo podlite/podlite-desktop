@@ -69,3 +69,99 @@ it('accepts =alias', () => {
     </div>
   `)
 })
+
+it('renders a task list with checkboxes', () => {
+  render(
+    onConvertSource(
+      `
+=item [ ] Clean the garage
+
+=item [x] Buy groceries
+`,
+      '/tmp/test.podlite',
+    ).result,
+  )
+  expect(root.innerHTML).toMatchInlineSnapshot(`
+    <ul class="task-list">
+      <div class="line-src"
+           data-line="2"
+           id="line-2"
+      >
+        <li id="id"
+            class="task-list-item"
+        >
+          <input type="checkbox"
+                 disabled
+          >
+          <div class="line-src"
+               data-line="2"
+               id="line-2"
+          >
+            <p>
+              Clean the garage
+            </p>
+          </div>
+        </li>
+      </div>
+      <div class="line-src"
+           data-line="4"
+           id="line-4"
+      >
+        <li id="id"
+            class="task-list-item"
+        >
+          <input type="checkbox"
+                 disabled
+                 checked
+          >
+          <div class="line-src"
+               data-line="4"
+               id="line-4"
+          >
+            <p>
+              Buy groceries
+            </p>
+          </div>
+        </li>
+      </div>
+    </ul>
+  `)
+})
+
+it('renders a folded section closed, with the heading as its summary', () => {
+  render(
+    onConvertSource(
+      `
+=for head2 :folded
+Section
+
+Hidden paragraph
+`,
+      '/tmp/test.podlite',
+    ).result,
+  )
+  expect(root.innerHTML).toMatchInlineSnapshot(`
+    <details class="folded-section">
+      <summary class="folded-section-summary">
+        <div class="line-src"
+             data-line="2"
+             id="line-2"
+        >
+          <h2 id="Section">
+            Section
+          </h2>
+        </div>
+      </summary>
+      <div class="folded-section-content">
+        <div class="line-src"
+             data-line="5"
+             id="line-5"
+        >
+          <p>
+            Hidden paragraph
+          </p>
+        </div>
+      </div>
+    </details>
+  `)
+})
