@@ -15,6 +15,8 @@ module.exports = {
     '^electron$': '<rootDir>/t/electron.js',
     // jest 26 does not read this package's exports map and picks its esm source
     '^@marijn/find-cluster-break$': '<rootDir>/node_modules/@marijn/find-cluster-break/dist/index.cjs',
+    // mermaid 11 has no main field and jest 26 does not read its exports map; the preview tests draw no diagrams
+    '^mermaid$': '<rootDir>/t/mermaidMock.js',
   },
   // every dependency ships commonjs, so none of them goes through the transform;
   // running them through it made the compiler read library code it cannot parse

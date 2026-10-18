@@ -5,6 +5,7 @@
 
 =item closing an untitled window with Save waits for its own save: a save in another window, a cancelled dialog or a failed write no longer closes it, and a window whose close was cancelled stays in the restored session
 =item a failed save shows a message and leaves the text marked as unsaved
+=item remove the unused mermaid 8 package; diagrams keep using mermaid 11
 =item opening a file that cannot be read, such as an online-only cloud file or one whose access was revoked, shows a message instead of closing the app
 
 =end pod
