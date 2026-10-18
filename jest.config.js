@@ -22,5 +22,8 @@ module.exports = {
 
   setupFilesAfterEnv: ['<rootDir>/t/setupTests.js'],
 
+  // packaged builds land here, and jest reads a .snap package as a snapshot file
+  modulePathIgnorePatterns: ['<rootDir>/release/', '<rootDir>/release-stores/', '<rootDir>/build/'],
+
   modulePaths: ['<rootDir>'],
 }
