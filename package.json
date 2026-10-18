@@ -27,10 +27,10 @@
     "release:ci-linux": "yarn clean && yarn build && electron-builder --linux AppImage --publish=never",
     "build": "run-s 'build:*'",
     "build:clean": "run-s clean",
-    "build:electron": "mkdir -p build; cp app/renderer/client-api.js  dist-assets/icon.png  build && NODE_PRESERVE_SYMLINKS=1 webpack",
+    "build:electron": "mkdir -p build; cp dist-assets/icon.png  build && NODE_PRESERVE_SYMLINKS=1 webpack",
     "watch": "run-p -r webpack:watch electron:start",
     "electron:start": "wait-on http-get://localhost:1124 &&  nodemon --watch build/main.js --exec \"electron .\"",
-    "webpack:watch": "mkdir -p build ; cp app/renderer/client-api.js  dist-assets/icon.png  build  && webpack serve --config webpack.config.js  --port 1124",
+    "webpack:watch": "mkdir -p build ; cp dist-assets/icon.png  build  && webpack serve --config webpack.config.js  --port 1124",
     "test": "run-s \"test:jest {@}\" --",
     "test:jest": "jest",
     "format": "npx prettier --write '**/*.{js,jsx,ts,tsx,json,md,mjs}'",
@@ -99,13 +99,11 @@
       "!app/main/main.ts",
       "!app/main/tests/**",
       "!app/renderer/**",
+      "!app/platform/**",
       "!app/**/*.map",
       "build/**",
       "!build/**/*.map",
       "vendors/**"
-    ],
-    "extraResources": [
-      "app/renderer/client-api.js"
     ],
     "afterPack": "./assets/after-pack.js",
     "afterSign": "./assets/notarize.js",

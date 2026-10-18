@@ -69,7 +69,6 @@ export class Window extends EventEmitter {
     const windowTitle = options.filePath ? path.parse(options.filePath)['name'] : '[new]'
     this.browserWindow = new BrowserWindow({
       webPreferences: {
-        preload: `${__dirname}/client-api.js`,
         nodeIntegration: true,
         contextIsolation: false,
         spellcheck: true,
