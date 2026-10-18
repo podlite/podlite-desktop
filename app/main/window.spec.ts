@@ -123,3 +123,99 @@ describe('opening a file', () => {
     expect(sent('importMarkdown')).toEqual([])
   })
 })
+
+describe('closing a window with unsaved text', () => {
+  const flush = () => new Promise(resolve => setImmediate(resolve))
+  const closeEvent = () => ({ preventDefault: jest.fn() })
+  const listeners = () => [
+    electron.ipcMain.listenerCount('file-saved-confirmation'),
+    electron.ipcMain.listenerCount('file-save-failed'),
+  ]
+
+  let saveRequested: Promise<void>
+  const openUntitled = (answer: number) => {
+    new Window({ id: 1 })
+    const win = lastWindow()
+    win.webContents.executeJavaScript.mockImplementation((code: string) =>
+      Promise.resolve(code.includes('HasUnsavedChanges') ? true : ''),
+    )
+    electron.dialog.showMessageBox.mockResolvedValue({ response: answer })
+    saveRequested = new Promise(resolve =>
+      win.webContents.send.mockImplementation((channel: string) => channel === 'menu-file-save' && resolve()),
+    )
+    return win
+  }
+
+  beforeEach(() => electron.ipcMain.removeAllListeners())
+
+  it('ignores a save made in another window', async () => {
+    const win = openUntitled(0)
+    win.emit('close', closeEvent())
+    await saveRequested
+    electron.ipcMain.emit('file-saved-confirmation', { sender: {} }, { filePath: '/docs/other.podlite' })
+    await flush()
+    expect(win.close).not.toHaveBeenCalled()
+    expect(listeners()).toEqual([1, 1])
+  })
+
+  it('closes after its own save', async () => {
+    const win = openUntitled(0)
+    win.emit('close', closeEvent())
+    await saveRequested
+    electron.ipcMain.emit('file-saved-confirmation', { sender: win.webContents }, { filePath: '/docs/new.podlite' })
+    await flush()
+    expect(win.close).toHaveBeenCalledTimes(1)
+  })
+
+  it('stays open when its save is cancelled or fails', async () => {
+    const win = openUntitled(0)
+    win.emit('close', closeEvent())
+    await saveRequested
+    electron.ipcMain.emit('file-save-failed', { sender: win.webContents }, { filePath: '' })
+    await flush()
+    expect(win.close).not.toHaveBeenCalled()
+    expect(listeners()).toEqual([0, 0])
+  })
+
+  it('asks once when close is repeated while waiting for the save', async () => {
+    const win = openUntitled(0)
+    win.emit('close', closeEvent())
+    await saveRequested
+    win.emit('close', closeEvent())
+    win.emit('close', closeEvent())
+    await flush()
+    expect(electron.dialog.showMessageBox).toHaveBeenCalledTimes(1)
+    electron.ipcMain.emit('file-saved-confirmation', { sender: win.webContents }, { filePath: '/docs/new.podlite' })
+    await flush()
+    expect(win.close).toHaveBeenCalledTimes(1)
+  })
+
+  it('stays open on Cancel and asks again on the next close', async () => {
+    const win = openUntitled(2)
+    win.emit('close', closeEvent())
+    await flush()
+    expect(win.close).not.toHaveBeenCalled()
+    expect(sent('menu-file-save')).toEqual([])
+    win.emit('close', closeEvent())
+    await flush()
+    expect(electron.dialog.showMessageBox).toHaveBeenCalledTimes(2)
+  })
+
+  it('closes without saving on Discard', async () => {
+    const win = openUntitled(1)
+    win.emit('close', closeEvent())
+    await flush()
+    expect(win.close).toHaveBeenCalledTimes(1)
+    expect(sent('menu-file-save')).toEqual([])
+  })
+
+  it('closes without asking when nothing is unsaved', async () => {
+    new Window({ id: 1 })
+    const win = lastWindow()
+    win.webContents.executeJavaScript.mockResolvedValue(false)
+    win.emit('close', closeEvent())
+    await flush()
+    expect(electron.dialog.showMessageBox).not.toHaveBeenCalled()
+    expect(win.close).toHaveBeenCalledTimes(1)
+  })
+})

@@ -5,6 +5,7 @@ import { protocol, shell } from 'electron'
 import { fileURLToPath } from 'url'
 
 const fs = require('fs')
+const path = require('path')
 const { BrowserWindow, app, ipcMain, dialog } = require('electron')
 const setMainMenu = require('./menu').default
 
@@ -26,28 +27,42 @@ app.commandLine.appendArgument('enable-transparent-visuals')
 app.commandLine.appendArgument('disable-gpu')
 app.disableHardwareAcceleration()
 
+const writeOrReport = (win, filePath: string, content: string): boolean => {
+  try {
+    fs.writeFileSync(filePath, content)
+    return true
+  } catch (error) {
+    log.warn('cannot save file:', filePath, error.message)
+    dialog
+      .showMessageBox(win, { type: 'error', message: `Cannot save ${path.basename(filePath)}`, detail: error.message })
+      .catch(() => {})
+    return false
+  }
+}
+
 ipcMain.on('save-file', async (event, { content, filePath }) => {
   const win = BrowserWindow.fromWebContents(event.sender)
   // Mark window as saving to suppress file watcher self-trigger
   const appWindow = mainApp.windowsPull.getWinByBrowserWindow(win)
   if (appWindow) appWindow.markSaving()
 
-  if (filePath) {
-    fs.writeFileSync(filePath, content)
-    event.returnValue = 'pong'
-    win.webContents.send('file-saved', { filePath })
-    // Send confirmation for window close handler
-    ipcMain.emit('file-saved-confirmation', event, { filePath })
-  } else {
+  let targetPath = filePath
+  if (!targetPath) {
     const saveDialogResult = await dialog.showSaveDialog(win, {})
     if (saveDialogResult.canceled) {
+      ipcMain.emit('file-save-failed', event, { filePath })
       return
     }
-    fs.writeFileSync(saveDialogResult.filePath, content)
-    win.webContents.send('file-saved', { filePath: saveDialogResult.filePath })
-    // Send confirmation for window close handler
-    ipcMain.emit('file-saved-confirmation', event, { filePath: saveDialogResult.filePath })
+    targetPath = saveDialogResult.filePath
   }
+  if (!writeOrReport(win, targetPath, content)) {
+    ipcMain.emit('file-save-failed', event, { filePath: targetPath })
+    return
+  }
+  event.returnValue = 'pong'
+  win.webContents.send('file-saved', { filePath: targetPath })
+  // Send confirmation for window close handler
+  ipcMain.emit('file-saved-confirmation', event, { filePath: targetPath })
 })
 
 // save windows in new filename
@@ -57,7 +72,7 @@ ipcMain.on('save-file-as', async (event, { content, filePath }) => {
   if (saveDialogResult.canceled) {
     return
   }
-  fs.writeFileSync(saveDialogResult.filePath, content)
+  if (!writeOrReport(win, saveDialogResult.filePath, content)) return
   win.webContents.send('file-saved', { filePath: saveDialogResult.filePath })
 })
 

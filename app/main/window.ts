@@ -56,6 +56,7 @@ export class Window extends EventEmitter {
   public openInPreview: boolean
   private fileWatcher: fs.FSWatcher | null = null
   private ignoreSaveUntil: number = 0
+  private closing = false
 
   constructor(options: WindowConfig) {
     super()
@@ -105,51 +106,33 @@ export class Window extends EventEmitter {
     this.browserWindow.on('close', async e => {
       console.log('window close event')
       e.preventDefault()
-
-      // Request current state from renderer
-      const hasUnsavedChanges = await this.browserWindow.webContents.executeJavaScript(
-        'window.__podliteHasUnsavedChanges || false',
-      )
-      const currentFilePath = await this.browserWindow.webContents.executeJavaScript(
-        'window.__podliteCurrentFilePath || ""',
-      )
-
-      // Check if there are unsaved changes
-      if (hasUnsavedChanges) {
-        const { dialog } = require('electron')
-        const confirmResult = await dialog.showMessageBox(this.browserWindow, {
-          type: 'warning',
-          buttons: ['Save', 'Discard', 'Cancel'],
-          defaultId: 0,
-          cancelId: 2,
-          message: 'The current file has unsaved changes.',
-          detail: 'Do you want to save it before closing?',
-        })
-
-        if (confirmResult.response === 2) {
-          // Cancel - don't close
-          return
-        } else if (confirmResult.response === 0) {
-          // Save before closing
-          const { ipcMain } = require('electron')
-          await new Promise<void>(resolve => {
-            const saveHandler = (_event: any, data: any) => {
-              if (data.filePath === currentFilePath || !currentFilePath) {
-                ipcMain.off('file-saved-confirmation', saveHandler)
-                resolve()
-              }
-            }
-            ipcMain.on('file-saved-confirmation', saveHandler)
-            this.browserWindow.webContents.send('menu-file-save')
+      if (this.closing) return
+      this.closing = true
+      let closed = false
+      try {
+        const hasUnsavedChanges = await this.browserWindow.webContents.executeJavaScript(
+          'window.__podliteHasUnsavedChanges || false',
+        )
+        if (hasUnsavedChanges) {
+          const { dialog } = require('electron')
+          const confirmResult = await dialog.showMessageBox(this.browserWindow, {
+            type: 'warning',
+            buttons: ['Save', 'Discard', 'Cancel'],
+            defaultId: 0,
+            cancelId: 2,
+            message: 'The current file has unsaved changes.',
+            detail: 'Do you want to save it before closing?',
           })
+          if (confirmResult.response === 2) return
+          if (confirmResult.response === 0 && !(await this.saveBeforeClose())) return
         }
-        // If response === 1 (Discard), continue to close
+        this.unwatchFile()
+        this.browserWindow.removeAllListeners('close')
+        closed = true
+        this.browserWindow.close()
+      } finally {
+        if (!closed) this.closing = false
       }
-
-      // Clean up file watcher and close the window
-      this.unwatchFile()
-      this.browserWindow.removeAllListeners('close')
-      this.browserWindow.close()
     })
 
     const importMarkdownFile = filePath => {
@@ -327,6 +310,28 @@ export class Window extends EventEmitter {
   }
   isExist() {
     return this.browserWindow && !this.browserWindow.isDestroyed()
+  }
+
+  // resolves with the outcome of this window's own save; saves of other windows are ignored
+  private saveBeforeClose(): Promise<boolean> {
+    const { ipcMain } = require('electron')
+    const ownContents = this.browserWindow.webContents
+    return new Promise(resolve => {
+      const onSaved = (event: { sender: unknown }) => {
+        if (event.sender === ownContents) finish(true)
+      }
+      const onFailed = (event: { sender: unknown }) => {
+        if (event.sender === ownContents) finish(false)
+      }
+      const finish = (saved: boolean) => {
+        ipcMain.off('file-saved-confirmation', onSaved)
+        ipcMain.off('file-save-failed', onFailed)
+        resolve(saved)
+      }
+      ipcMain.on('file-saved-confirmation', onSaved)
+      ipcMain.on('file-save-failed', onFailed)
+      ownContents.send('menu-file-save')
+    })
   }
 
   private showOpenError(filePath: string, error: NodeJS.ErrnoException) {

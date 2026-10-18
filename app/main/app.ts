@@ -102,7 +102,8 @@ export class App extends EventEmitter {
     win.browserWindow.once('closed', async () => {
       console.log('before Closed quitting:' + this.quitting)
     })
-    win.browserWindow.once('close', async () => {
+    // a close can still be cancelled by the window, so the window is forgotten only once it is closed
+    win.browserWindow.once('closed', async () => {
       console.log('Close quitting:' + this.quitting)
       console.log('Close' + id)
       if (!this.quitting) {
@@ -122,7 +123,7 @@ export class App extends EventEmitter {
     await this.store('app.json', { ...state, openInPreview: this.openInPreview })
   }
 
-  async load(name): Promise<{ windows: Array<WindowConfig> }> {
+  async load(name): Promise<{ windows: Array<WindowConfig>; openInPreview?: boolean }> {
     const statePath = this.pathForKey(name)
     try {
       const data = fs.readFileSync(statePath, 'utf8').toString()
