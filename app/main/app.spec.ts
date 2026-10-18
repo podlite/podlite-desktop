@@ -1,6 +1,9 @@
 jest.mock('electron', () => ({
   app: {
-    getPath: () => require('path').join(require('os').tmpdir(), 'podlite-desktop-app-spec'),
+    getPath: (() => {
+      const dir = require('fs').mkdtempSync(require('path').join(require('os').tmpdir(), 'podlite-app-spec-'))
+      return () => dir
+    })(),
     once: jest.fn(),
   },
   dialog: {},
@@ -30,12 +33,10 @@ jest.mock('./window', () => {
 
 import { App } from './app'
 import * as fs from 'fs'
-import * as os from 'os'
-import * as path from 'path'
 
 jest.spyOn(console, 'log').mockImplementation(() => {})
 
-afterAll(() => fs.rmSync(path.join(os.tmpdir(), 'podlite-desktop-app-spec'), { recursive: true, force: true }))
+afterAll(() => fs.rmSync(jest.requireMock('electron').app.getPath('userData'), { recursive: true, force: true }))
 
 describe('window registry', () => {
   it('keeps a window whose close was cancelled', async () => {

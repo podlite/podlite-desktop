@@ -165,6 +165,7 @@ describe('closing a window with unsaved text', () => {
     electron.ipcMain.emit('file-saved-confirmation', { sender: win.webContents }, { filePath: '/docs/new.podlite' })
     await flush()
     expect(win.close).toHaveBeenCalledTimes(1)
+    expect(listeners()).toEqual([0, 0])
   })
 
   it('stays open when its save is cancelled or fails', async () => {
