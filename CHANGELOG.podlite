@@ -7,6 +7,7 @@
 =item a failed save shows a message and leaves the text marked as unsaved
 =item remove the unused mermaid 8 package; diagrams keep using mermaid 11
 =item opening a file that cannot be read, such as an online-only cloud file or one whose access was revoked, shows a message instead of closing the app
+=item HTML and PDF export wait until formulas, diagrams, highlighted code and pictures are drawn, instead of a fixed half second that could leave them out
 
 =end pod
 

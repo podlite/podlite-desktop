@@ -23,6 +23,7 @@ import '@podlite/editor-react/lib/Editor.css'
 
 import * as ReactDOM from 'react-dom'
 import { htmlToPdfBuffer } from '../utils/export-pdf'
+import { waitDrawn } from '../utils/wait-drawn'
 
 declare var vmd: any
 
@@ -65,11 +66,18 @@ const wrapFunctionNoLines: WrapElement = (_node, children) => <>{children}</>
 type IncludeReader = (path: string, baseDir?: string) => string | null
 type ExpandPaths = (pattern: string, baseDir?: string) => string[]
 
-const InlineImage: React.FC<{ src: string; alt?: string }> = ({ src, alt }) => {
+// a local picture is swapped for a data URL; until the main process answers, the picture is marked
+// pending (from the first render, which the export sees before any effect) so the export waits for it
+export const InlineImage: React.FC<{ src: string; alt?: string }> = ({ src, alt }) => {
   const [resolvedSrc, setResolvedSrc] = useState(src)
+  const [pending, setPending] = useState(src.startsWith('file://'))
   useEffect(() => {
     setResolvedSrc(src)
-    if (!src.startsWith('file://')) return
+    if (!src.startsWith('file://')) {
+      setPending(false)
+      return
+    }
+    setPending(true)
     let cancelled = false
     const path = src.replace(/^file:\/\//, '')
     ipcRenderer
@@ -80,17 +88,25 @@ const InlineImage: React.FC<{ src: string; alt?: string }> = ({ src, alt }) => {
       .catch(() => {
         /* keep original src so the broken-image icon shows */
       })
+      .finally(() => {
+        // a data URL, a null answer (the file could not be read) and a failure all end the wait
+        if (!cancelled) setPending(false)
+      })
     return () => {
       cancelled = true
     }
   }, [src])
-  return <img src={resolvedSrc} alt={alt} />
+  return <img src={resolvedSrc} alt={alt} data-src-pending={pending ? '' : undefined} />
 }
 
 const MARKDOWN_EXTENSIONS = ['.md', '.markdown', '.mkdn', '.mkd', '.mdown']
 
 const isMarkdownPath = (filePath: string): boolean =>
-  MARKDOWN_EXTENSIONS.includes(require('path').extname(filePath || '').toLowerCase())
+  MARKDOWN_EXTENSIONS.includes(
+    require('path')
+      .extname(filePath || '')
+      .toLowerCase(),
+  )
 
 export const onConvertSource = (
   text: string,
@@ -241,7 +257,11 @@ const preparePDF = async (text: string, filePath: string) => {
   return pdfBuf
 }
 
-const prepareHTML = (text: string, filePath: string): Promise<string> => {
+export const prepareHTML = (
+  text: string,
+  filePath: string,
+  { wait = waitDrawn }: { wait?: (root: HTMLElement) => Promise<string[]> } = {},
+): Promise<string> => {
   return new Promise(resolve => {
     var newDiv = document.createElement('div')
     newDiv.hidden = true
@@ -252,7 +272,9 @@ const prepareHTML = (text: string, filePath: string): Promise<string> => {
       </React.StrictMode>,
       newDiv,
       async () => {
-        await new Promise(resolve => setTimeout(resolve, 500))
+        // formulas, diagrams, highlighted code and pictures are drawn after this callback
+        const left = await wait(newDiv)
+        if (left.length > 0) console.warn(`export: not drawn: ${left.join(', ')}`)
         const rendered = newDiv.innerHTML
         document.body.removeChild(newDiv)
         const html = `<html>
@@ -600,9 +622,7 @@ const App = () => {
     try {
       const path = require('path')
       const fs = require('fs')
-      const absPath = path.isAbsolute(targetPath)
-        ? targetPath
-        : path.resolve(baseDir ?? '.', targetPath)
+      const absPath = path.isAbsolute(targetPath) ? targetPath : path.resolve(baseDir ?? '.', targetPath)
       const stat = fs.statSync(absPath)
       const mtime = stat.mtimeMs
       const cached = includeCacheRef.current.get(absPath)
@@ -622,9 +642,7 @@ const App = () => {
     try {
       const path = require('path')
       const fs = require('fs')
-      const absRoot = path.isAbsolute(pattern)
-        ? path.parse(pattern).root
-        : path.resolve(baseDir ?? '.')
+      const absRoot = path.isAbsolute(pattern) ? path.parse(pattern).root : path.resolve(baseDir ?? '.')
 
       // Convert a glob to a RegExp anchored to a normalised forward-slash path.
       //   **/   →  (?:.*/)?     zero or more directory segments
@@ -717,7 +735,8 @@ const App = () => {
       await vmd.showMessageBox({
         type: 'info',
         message: 'Save the file first',
-        detail: 'Images are stored in a "media/" folder next to your document. Save this file to a location, then paste or drop the image again.',
+        detail:
+          'Images are stored in a "media/" folder next to your document. Save this file to a location, then paste or drop the image again.',
         buttons: ['OK'],
       })
       return null
