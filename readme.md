@@ -135,7 +135,7 @@ graph LR
 Generate a table of contents from headings:
 
 ```
-=for toc :title('Table of contents')
+=for toc :caption('Table of contents')
 head1, head2, head3
 ```
 
