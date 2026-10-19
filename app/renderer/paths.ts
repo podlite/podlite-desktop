@@ -76,6 +76,8 @@ export const makePaths = (
 
   const normalize = (p: string): string => {
     if (p === '') return '.'
+    // as Node: a one-character Windows path is returned as written, a separator as \\
+    if (kind === 'win32' && p.length === 1) return isSep(p) ? '\\' : p
     const parsed = parse(p)
     const out = format(parsed)
     // as Node: a relative Windows path with a colon must not read as a drive

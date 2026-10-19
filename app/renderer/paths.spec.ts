@@ -82,8 +82,8 @@ const absolutePairs: Array<[string, string, typeof nodePath.posix]> = [
 
 // every combination of three parts, so edge cases are not left to the choice of samples
 const TOKENS: Array<[string, string[]]> = [
-  ['posix', ['', '/', 'a', '.', '..', '//', 'b.c', '.d']],
-  ['win32', ['', '\\', '/', 'a', '.', '..', 'C:', 'c:', '\\\\', 'b.c', 'x\\y', '.C:']],
+  ['posix', ['', '/', 'a', '.', '..', '//', 'b.c', '.d', ':', ' ']],
+  ['win32', ['', '\\', '/', 'a', '.', '..', 'C:', 'c:', '\\\\', 'b.c', 'x\\y', '.C:', ':', '?', ' ']],
 ]
 
 describe.each(TOKENS)('%s paths agree with Node on every combination of parts', (kind, tokens) => {
