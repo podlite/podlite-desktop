@@ -18,6 +18,10 @@ const POSIX = [
   '/home/bob/.config/podlite.json',
   '/tmp/archive.tar.gz',
   'media/photo.png',
+  './',
+  'a/../',
+  '//a',
+  '//',
 ]
 const WIN32 = [
   'C:',
@@ -35,6 +39,9 @@ const WIN32 = [
   '//server/share/docs/../b.md',
   'D:\\.hidden',
   'D:\\archive.tar.gz',
+  '.\\',
+  'a\\..\\',
+  '\\\\a',
 ]
 
 const kinds: Array<[string, string[], typeof nodePath.posix, ReturnType<typeof makePaths>]> = [
@@ -49,6 +56,10 @@ describe.each(kinds)('%s paths agree with Node', (_name, samples, ref, paths) =>
   it.each(samples)('extname %p', p => expect(paths.extname(p)).toBe(ref.extname(p)))
   it.each(samples)('isAbsolute %p', p => expect(paths.isAbsolute(p)).toBe(ref.isAbsolute(p)))
   it.each(samples)('root %p', p => expect(paths.root(p)).toBe(ref.parse(p).root))
+  it.each(samples)('basename without a suffix that is the whole name or its end %p', p => {
+    expect(paths.basename(p, p)).toBe(ref.basename(p, p))
+    expect(paths.basename(p, '.podlite')).toBe(ref.basename(p, '.podlite'))
+  })
   it.each(samples)('join with a relative tail %p', p =>
     expect(paths.join(p, 'x', '../y.podlite')).toBe(ref.join(p, 'x', '../y.podlite')),
   )

@@ -51,7 +51,7 @@ export const makePaths = (
 
   const format = ({ root, segments, trailing }: Parsed): string => {
     const body = segments.join(sep)
-    if (!root && !body) return '.'
+    if (!root && !body) return trailing ? `.${sep}` : '.'
     if (!body && kind === 'win32' && root.length === 2) return `${root}.`
     return root + body + (trailing && body ? sep : '')
   }
@@ -162,6 +162,7 @@ export const makePaths = (
     let i = end - 1
     while (i >= head.length && !isSep(p[i])) i--
     if (i < head.length) return head || '.'
+    if (kind === 'posix' && i === 1 && p.startsWith('//')) return '//'
     return p.slice(0, i) || head
   }
 
@@ -172,6 +173,7 @@ export const makePaths = (
     let i = end - 1
     while (i >= head && !isSep(p[i])) i--
     const last = p.slice(i + 1, end)
+    if (ext && ext === p) return ''
     return ext && last.endsWith(ext) && last !== ext ? last.slice(0, -ext.length) : last
   }
 

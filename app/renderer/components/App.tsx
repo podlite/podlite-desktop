@@ -206,13 +206,18 @@ export const onConvertSource = (
 
 const preparePDF = async (text: string, filePath: string) => {
   const html = await prepareHTML(text, filePath)
-  return getPlatform().htmlToPdf(html, {
-    landscape: false,
-    pageSize: 'A4',
-    printBackground: true,
-    printSelectionOnly: false,
-    marginsType: 0,
-  })
+  return getPlatform()
+    .htmlToPdf(html, {
+      landscape: false,
+      pageSize: 'A4',
+      printBackground: true,
+      printSelectionOnly: false,
+      marginsType: 0,
+    })
+    .catch(error => {
+      console.error('Error generating PDF:', error)
+      throw error
+    })
 }
 
 const prepareHTML = (text: string, filePath: string): Promise<string> => {

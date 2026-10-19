@@ -56,6 +56,8 @@ const memoryFiles = (initial: Record<string, string>) => {
   }
 }
 
+const emptyCache = (): IncludeCache => new Map()
+
 const imageFile = (name: string, type = 'image/png') =>
   Object.assign(new Blob([new Uint8Array([1, 2, 3])], { type }), {
     name,
@@ -99,20 +101,20 @@ describe('file links', () => {
 describe('reading an included file', () => {
   it('reads once and serves the cached text while the file is unchanged', () => {
     const files = memoryFiles({ '/notes/inc.podlite': '=para one' })
-    const read = makeIncludeReader(posix, files, new Map() as IncludeCache)
+    const read = makeIncludeReader(posix, files, emptyCache())
     expect(read('inc.podlite', '/notes')).toBe('=para one')
     expect(read('inc.podlite', '/notes')).toBe('=para one')
     expect(files.reads).toEqual(['/notes/inc.podlite'])
   })
   it('reads again after the file changed', () => {
     const files = memoryFiles({ '/notes/inc.podlite': '=para one' })
-    const read = makeIncludeReader(posix, files, new Map() as IncludeCache)
+    const read = makeIncludeReader(posix, files, emptyCache())
     read('/notes/inc.podlite')
     files.files.set('/notes/inc.podlite', { text: '=para two', mtime: 2 })
     expect(read('/notes/inc.podlite')).toBe('=para two')
   })
   it('gives null for a file that cannot be read', () => {
-    const read = makeIncludeReader(posix, memoryFiles({}), new Map() as IncludeCache)
+    const read = makeIncludeReader(posix, memoryFiles({}), emptyCache())
     expect(read('missing.podlite', '/notes')).toBeNull()
   })
 })
