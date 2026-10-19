@@ -18,8 +18,13 @@ export const makePaths = (
     let root = ''
     let rest = p
     if (kind === 'win32') {
+      const device = p.match(/^[\\/]{2}([.?])[\\/]+/)
       const unc = p.match(/^[\\/]{2}([^\\/]+)[\\/]+([^\\/]+)[\\/]*/)
-      if (unc) {
+      // a device path (\\.\ or \\?\) keeps only that prefix as its root, as Node does
+      if (device && unc) {
+        root = `\\\\${device[1]}\\`
+        rest = p.slice(device[0].length)
+      } else if (unc) {
         root = `\\\\${unc[1]}\\${unc[2]}\\`
         rest = p.slice(unc[0].length)
       } else if (DRIVE.test(p)) {
@@ -52,7 +57,7 @@ export const makePaths = (
   const format = ({ root, segments, trailing }: Parsed): string => {
     const body = segments.join(sep)
     if (!root && !body) return trailing ? `.${sep}` : '.'
-    if (!body && kind === 'win32' && root.length === 2) return `${root}.`
+    if (!body && kind === 'win32' && root.length === 2) return `${root}.${trailing ? sep : ''}`
     return root + body + (trailing && body ? sep : '')
   }
 
@@ -69,11 +74,23 @@ export const makePaths = (
   const isAbsolute = (p: string): boolean =>
     kind === 'posix' ? p.startsWith('/') : parse(p).absolute || (p.length > 0 && isSep(p[0]))
 
-  const normalize = (p: string): string => (p === '' ? '.' : format(parse(p)))
+  const normalize = (p: string): string => {
+    if (p === '') return '.'
+    const parsed = parse(p)
+    const out = format(parsed)
+    // as Node: a relative Windows path with a colon must not read as a drive
+    if (kind === 'win32' && parsed.root === '' && p.includes(':')) {
+      if (DRIVE.test(out)) return `.\\${out}`
+      for (let i = p.indexOf(':'); i !== -1; i = p.indexOf(':', i + 1)) {
+        if (i === p.length - 1 || isSep(p[i + 1])) return `.\\${out}`
+      }
+    }
+    return out
+  }
 
   const join = (...parts: string[]): string => {
     const nonEmpty = parts.filter(part => part !== '')
-    return nonEmpty.length === 0 ? '.' : format(parse(nonEmpty.join(sep)))
+    return nonEmpty.length === 0 ? '.' : normalize(nonEmpty.join(sep))
   }
 
   // the tail after the root, normalised; `..` stays when the path is relative
@@ -166,15 +183,52 @@ export const makePaths = (
     return p.slice(0, i) || head
   }
 
+  // the same steps as Node's basename, including its handling of a suffix
   const basename = (p: string, ext?: string): string => {
-    const head = kind === 'win32' && DRIVE.test(p) ? 2 : 0
-    let end = p.length
-    while (end > head && isSep(p[end - 1])) end--
-    let i = end - 1
-    while (i >= head && !isSep(p[i])) i--
-    const last = p.slice(i + 1, end)
-    if (ext && ext === p) return ''
-    return ext && last.endsWith(ext) && last !== ext ? last.slice(0, -ext.length) : last
+    let start = kind === 'win32' && DRIVE.test(p) ? 2 : 0
+    let end = -1
+    let matchedSep = true
+    if (ext !== undefined && ext.length > 0 && ext.length <= p.length) {
+      if (ext === p) return ''
+      let extIdx = ext.length - 1
+      let firstNonSepEnd = -1
+      for (let i = p.length - 1; i >= start; --i) {
+        if (isSep(p[i])) {
+          if (!matchedSep) {
+            start = i + 1
+            break
+          }
+        } else {
+          if (firstNonSepEnd === -1) {
+            matchedSep = false
+            firstNonSepEnd = i + 1
+          }
+          if (extIdx >= 0) {
+            if (p[i] === ext[extIdx]) {
+              if (--extIdx === -1) end = i
+            } else {
+              extIdx = -1
+              end = firstNonSepEnd
+            }
+          }
+        }
+      }
+      if (start === end) end = firstNonSepEnd
+      else if (end === -1) end = p.length
+      return p.slice(start, end)
+    }
+    for (let i = p.length - 1; i >= start; --i) {
+      if (isSep(p[i])) {
+        if (!matchedSep) {
+          start = i + 1
+          break
+        }
+      } else if (end === -1) {
+        matchedSep = false
+        end = i + 1
+      }
+    }
+    return end === -1 ? '' : p.slice(start, end)
   }
 
   const extname = (p: string): string => {

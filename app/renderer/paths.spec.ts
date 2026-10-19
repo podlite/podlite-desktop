@@ -42,6 +42,11 @@ const WIN32 = [
   '.\\',
   'a\\..\\',
   '\\\\a',
+  '\\\\.\\x\\y',
+  '\\\\?\\C:\\a',
+  '\\\\?\\x\\..\\y',
+  '//./x/y',
+  'C:.\\',
 ]
 
 const kinds: Array<[string, string[], typeof nodePath.posix, ReturnType<typeof makePaths>]> = [
@@ -74,6 +79,38 @@ const absolutePairs: Array<[string, string, typeof nodePath.posix]> = [
   ['C:\\Users\\alice\\notes', 'D:\\other', nodePath.win32],
   ['\\\\server\\share\\docs', 'sub/a.md', nodePath.win32],
 ]
+
+// every combination of three parts, so edge cases are not left to the choice of samples
+const TOKENS: Array<[string, string[]]> = [
+  ['posix', ['', '/', 'a', '.', '..', '//', 'b.c', '.d']],
+  ['win32', ['', '\\', '/', 'a', '.', '..', 'C:', 'c:', '\\\\', 'b.c', 'x\\y', '.C:']],
+]
+
+describe.each(TOKENS)('%s paths agree with Node on every combination of parts', (kind, tokens) => {
+  const ref = kind === 'win32' ? nodePath.win32 : nodePath.posix
+  const paths = makePaths(kind === 'win32' ? 'win32' : 'posix', () => (kind === 'win32' ? 'C:\\work' : '/work'))
+  const inputs = new Set<string>()
+  for (const a of tokens) for (const b of tokens) for (const c of tokens) inputs.add(a + b + c)
+  const mismatches = (check: (p: string) => [unknown, unknown]) =>
+    Array.from(inputs).filter(p => {
+      const [ours, node] = check(p)
+      return ours !== node
+    })
+  it('normalize', () => expect(mismatches(p => [paths.normalize(p), ref.normalize(p)])).toEqual([]))
+  it('dirname', () => expect(mismatches(p => [paths.dirname(p), ref.dirname(p)])).toEqual([]))
+  it('basename', () => expect(mismatches(p => [paths.basename(p), ref.basename(p)])).toEqual([]))
+  it('basename with a suffix', () =>
+    expect(
+      mismatches(p => [
+        ['foo', 'c', '.c'].map(ext => paths.basename(p, ext)).join('|'),
+        ['foo', 'c', '.c'].map(ext => ref.basename(p, ext)).join('|'),
+      ]),
+    ).toEqual([]))
+  it('extname', () => expect(mismatches(p => [paths.extname(p), ref.extname(p)])).toEqual([]))
+  it('isAbsolute', () => expect(mismatches(p => [paths.isAbsolute(p), ref.isAbsolute(p)])).toEqual([]))
+  it('root', () => expect(mismatches(p => [paths.root(p), ref.parse(p).root])).toEqual([]))
+  it('join', () => expect(mismatches(p => [paths.join(p, 'x'), ref.join(p, 'x')])).toEqual([]))
+})
 
 const pathsOf = (ref: typeof nodePath.posix) =>
   ref === nodePath.win32 ? makePaths('win32', () => 'D:\\work') : makePaths('posix', () => process.cwd())
