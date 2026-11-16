@@ -2,6 +2,8 @@
 jest.mock('nanoid', () => ({ nanoid: () => 'id' }))
 
 import { onConvertSource } from './App'
+import { setPlatform } from '../platform'
+import { fakePlatform } from '../../../t/fake-platform'
 import React from 'react'
 import ReactDOM from 'react-dom'
 import { act } from 'react-dom/test-utils'
@@ -11,6 +13,8 @@ const root = document.body.appendChild(document.createElement('div'))
 function render(jsx) {
   return ReactDOM.render(jsx, root)
 }
+
+beforeAll(() => setPlatform(fakePlatform()))
 
 afterEach(() => ReactDOM.unmountComponentAtNode(root))
 

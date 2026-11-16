@@ -11,10 +11,11 @@ import ReactDOM from 'react-dom'
 import { act } from 'react-dom/test-utils'
 import { notDrawn } from '../utils/wait-drawn'
 
-// App takes ipcRenderer from window.require('electron') when it loads: set it before requiring App
-const ipcRenderer = { on: jest.fn(), invoke: jest.fn() }
-;(window as any).require = jest.fn(() => ({ ipcRenderer, BrowserWindow: 'MOCKED@' }))
+import { setPlatform } from '../platform'
+import { fakePlatform } from '../../../t/fake-platform'
+
 const { prepareHTML } = require('./App')
+beforeAll(() => setPlatform(fakePlatform()))
 const { codeToThemedHtml } = require('@podlite/highlight/lib/shiki')
 
 const HIGHLIGHTED = '<pre class="shiki"><code><span style="color:#d73a49">say</span> 1</code></pre>'
@@ -189,6 +190,24 @@ describe('the export resolves its pictures and waits for them', () => {
     await tick(200)
     expect(quick.state.done).toBe(true)
     expect(slow.state.done).toBe(false)
+  })
+
+  it('without a reader of its own, the export reads a local picture through the platform layer', async () => {
+    let answer: (v: string | null) => void = () => {}
+    const readMediaAsDataUrl = jest.fn(() => new Promise<string | null>(resolve => (answer = resolve)))
+    setPlatform(fakePlatform({ readMediaAsDataUrl }))
+    try {
+      const { state } = exportOf('=picture a.png\n')
+      await tick(500)
+      expect(readMediaAsDataUrl).toHaveBeenCalledWith('/tmp/a.png')
+      expect(state.done).toBe(false)
+      await act(async () => answer('data:image/png;base64,PLATFORM'))
+      await tick(100)
+      expect(state.done).toBe(true)
+      expect(state.html).toContain('src="data:image/png;base64,PLATFORM"')
+    } finally {
+      setPlatform(fakePlatform())
+    }
   })
 
   it('a picture inside a link is resolved too', async () => {

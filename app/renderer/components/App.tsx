@@ -3,7 +3,6 @@ import { ConverterResult, EditorSessionState, HighlightedCode, SaveAssetCallback
 import { Editor2 } from '@podlite/editor-react'
 import { podlite as podlite_core } from 'podlite'
 import Podlite, { WrapElement } from '@podlite/to-jsx'
-const { ipcRenderer } = window.require('electron')
 import { useEffect, useState } from 'react'
 import {
   Rules,
@@ -31,23 +30,18 @@ import '@podlite/editor-react/lib/podlite-vars.css'
 import '@podlite/editor-react/lib/Editor.css'
 
 import * as ReactDOM from 'react-dom'
-import { htmlToPdfBuffer } from '../utils/export-pdf'
 import { waitDrawn } from '../utils/wait-drawn'
 import { ImageResolver, makeImageResolver } from '../utils/image-src'
-
-declare var vmd: any
-
-const getPathToOpen = (filepath, parentDocPath) => {
-  const isRemoteReg = new RegExp(/^(https?|ftp):/)
-  const isRemote = isRemoteReg.test(filepath)
-  if (isRemote) {
-    return { isRemote, path: filepath }
-  }
-  const path = require('path')
-  const docDirPath = path.dirname(parentDocPath)
-  const absolutePath = path.isAbsolute(filepath) ? filepath : path.normalize(path.join(docDirPath, filepath))
-  return { isRemote, path: `file://${absolutePath}` }
-}
+import { getPaths, getPlatform } from '../platform'
+import {
+  IncludeCache,
+  onIncludeTargetChanged,
+  makeExpandPaths,
+  makeIncludeReader,
+  pathToOpen,
+  resolveFileLink,
+  saveAsset as saveAssetFile,
+} from '../documents'
 
 // a node may be a bare string, and not every block carries a location
 const lineOf = (node: PodNode): number | undefined =>
@@ -72,24 +66,14 @@ const wrapFunctionNoLines: WrapElement = (_node, children) => <>{children}</>
 type IncludeReader = (path: string, baseDir?: string) => string | null
 type ExpandPaths = (pattern: string, baseDir?: string) => string[]
 
-// a local picture is read by the main process into a data URL
-const readMedia = (path: string): Promise<string | null> => ipcRenderer.invoke('read-media-as-base64', path)
-
-// a file: address without / or ~ is relative to the document; ~ is the home directory
-const absoluteFileUrl = (url: string, filePath: string): string => {
-  if (!url.startsWith('file:')) return url
-  const target = url.replace('file:', '')
-  const path = require('path')
-  if (target.startsWith('~')) return `file://${path.join(require('os').homedir(), target.slice(1))}`
-  if (target.startsWith('/')) return url
-  return `file://${path.resolve(path.dirname(filePath), target)}`
-}
+// a local picture is read by the shell into a data URL
+const readMedia = (path: string): Promise<string | null> => getPlatform().readMediaAsDataUrl(path)
 
 const MARKDOWN_EXTENSIONS = ['.md', '.markdown', '.mkdn', '.mkd', '.mdown']
 
 const isMarkdownPath = (filePath: string): boolean =>
   MARKDOWN_EXTENSIONS.includes(
-    require('path')
+    getPaths()
       .extname(filePath || '')
       .toLowerCase(),
   )
@@ -159,7 +143,10 @@ export const onConvertSource = (
         }
         const target = linkTarget(node)
         const address = target === undefined ? undefined : sameDocTarget(target, ctx, ctx?.__anchors, node)
-        const href = address === undefined ? undefined : absoluteFileUrl(String(address), filePath)
+        const href =
+          address === undefined
+            ? undefined
+            : resolveFileLink(getPaths(), String(address), filePath, getPlatform().homeDir())
         // a title or a file name written on a link inside hidden content is hidden with it
         const conceal = (text: string) => (isCovered(node, ctx) ? maskText(text) : text)
         const { newContext, title, lang, download } = readLinkConfig(codeConfigWithDefaults(node, ctx))
@@ -211,7 +198,7 @@ export const onConvertSource = (
   // process ast tree by converting paths to absolute
   const rules = {
     ':image': node => {
-      const { path } = getPathToOpen(node.src, filePath)
+      const { path } = pathToOpen(getPaths(), node.src, filePath)
       return { ...node, src: path }
     },
   }
@@ -228,10 +215,10 @@ export const onConvertSource = (
         wrapElement={skipLineNumbers ? wrapFunctionNoLines : wrapFunction}
         tree={asAst}
         includeReader={includeReader}
-        includeBaseDir={filePath ? require('path').dirname(filePath) : undefined}
+        includeBaseDir={filePath ? getPaths().dirname(filePath) : undefined}
         expandPaths={expandPaths}
         imageSrc={images.imageSrc}
-        imageBaseDir={filePath ? require('path').dirname(filePath) : undefined}
+        imageBaseDir={filePath ? getPaths().dirname(filePath) : undefined}
       />
     ),
     errors: asAst.errors,
@@ -240,16 +227,18 @@ export const onConvertSource = (
 
 const preparePDF = async (text: string, filePath: string) => {
   const html = await prepareHTML(text, filePath)
-  const pdfBuf = await htmlToPdfBuffer(html, {
-    pdfOptions: {
+  return getPlatform()
+    .htmlToPdf(html, {
       landscape: false,
       pageSize: 'A4',
       printBackground: true,
       printSelectionOnly: false,
       marginsType: 0,
-    },
-  })
-  return pdfBuf
+    })
+    .catch(error => {
+      console.error('Error generating PDF:', error)
+      throw error
+    })
 }
 
 export const prepareHTML = (
@@ -377,8 +366,8 @@ const App = () => {
   }, [isTextChanged, filePath, isPreviewMode, isHalfPreviewMode])
 
   useEffect(() => {
-    const fileName = filePath ? vmd.path.parse(filePath)['name'] : filePath
-    vmd.setWindowTitle(`${fileName || '[new]'}${isTextChanged ? ' *' : ''}`)
+    const fileName = filePath ? getPaths().stem(filePath) : filePath
+    getPlatform().setWindowTitle(`${fileName || '[new]'}${isTextChanged ? ' *' : ''}`)
   }, [isTextChanged, filePath])
 
   useEffect(() => {
@@ -386,9 +375,9 @@ const App = () => {
       setTextChanged(false)
       setFilePath(filePath)
     }
-    vmd.on('file-saved', handlerFileSaved)
+    getPlatform().on('file-saved', handlerFileSaved)
     return () => {
-      vmd.off('file-saved', handlerFileSaved)
+      getPlatform().off('file-saved', handlerFileSaved)
     }
   }, [])
 
@@ -399,11 +388,11 @@ const App = () => {
       // untitled (no path yet). For an untitled doc the main-process save
       // handler falls back to a Save-As dialog so the user can name it.
       if (isTextChangedRef.current || !filePathRef.current) {
-        vmd.saveFile({ content: textRef.current, filePath: filePathRef.current })
+        getPlatform().saveFile({ content: textRef.current, filePath: filePathRef.current })
       }
     }
     const saveFileAsAction = () => {
-      vmd.saveFileAs({ content: textRef.current })
+      getPlatform().saveFileAs({ content: textRef.current })
     }
     const togglePreviewMode = e => {
       Object.hasOwnProperty.call(e, 'preventDefault') && e.preventDefault()
@@ -417,51 +406,51 @@ const App = () => {
       setHalfPreviewMode(!isHalfPreviewModeRef.current)
     }
 
-    vmd.on('menu-file-save', saveFileAction)
-    vmd.on('menu-file-save-as', saveFileAsAction)
-    vmd.on('view-preview-toggle', togglePreviewMode)
-    vmd.on('view-halfpreview-toggle', toggleHalfPreviewMode)
+    getPlatform().on('menu-file-save', saveFileAction)
+    getPlatform().on('menu-file-save-as', saveFileAsAction)
+    getPlatform().on('view-preview-toggle', togglePreviewMode)
+    getPlatform().on('view-halfpreview-toggle', toggleHalfPreviewMode)
 
     return () => {
-      vmd.off('menu-file-save', saveFileAction)
-      vmd.off('menu-file-save-as', saveFileAsAction)
-      vmd.off('view-preview-toggle', togglePreviewMode)
-      vmd.off('view-halfpreview-toggle', toggleHalfPreviewMode)
+      getPlatform().off('menu-file-save', saveFileAction)
+      getPlatform().off('menu-file-save-as', saveFileAsAction)
+      getPlatform().off('view-preview-toggle', togglePreviewMode)
+      getPlatform().off('view-halfpreview-toggle', toggleHalfPreviewMode)
     }
   }, [])
 
   useEffect(() => {
     const exportToHtml = async (): Promise<void> => {
       const filePath = filePathRef.current
-      const fileName = filePath ? vmd.path.parse(filePath)['name'] : filePath
-      const { canceled, filePath: filePath1 } = await ipcRenderer.invoke('show-save-dialog', {
+      const fileName = filePath ? getPaths().stem(filePath) : filePath
+      const { canceled, filePath: filePath1 } = await getPlatform().showSaveDialog({
         defaultPath: `*/${fileName}.html`,
         buttonLabel: 'Export',
       })
       if (!canceled && filePath1) {
         const html = await prepareHTML(textRef.current, filePath)
-        vmd.fs.writeFileSync(filePath1, html)
+        getPlatform().writeTextFile(filePath1, html)
       }
     }
-    vmd.on('exportHtml', exportToHtml)
-    return () => vmd.off('exportHtml', exportToHtml)
+    getPlatform().on('exportHtml', exportToHtml)
+    return () => getPlatform().off('exportHtml', exportToHtml)
   }, [])
 
   useEffect(() => {
     const exportPdf = async (): Promise<void> => {
       const filePath = filePathRef.current
-      const fileName = filePath ? vmd.path.parse(filePath)['name'] : filePath
-      const { canceled, filePath: filePath1 } = await ipcRenderer.invoke('show-save-dialog', {
+      const fileName = filePath ? getPaths().stem(filePath) : filePath
+      const { canceled, filePath: filePath1 } = await getPlatform().showSaveDialog({
         defaultPath: `*/${fileName}.pdf`,
         buttonLabel: 'Export',
       })
       if (!canceled && filePath1) {
-        const html = await preparePDF(textRef.current, filePath)
-        vmd.fs.writeFileSync(filePath1, html)
+        const pdf = await preparePDF(textRef.current, filePath)
+        getPlatform().writeBinaryFile(filePath1, pdf)
       }
     }
-    vmd.on('exportPdf', exportPdf)
-    return () => vmd.off('exportPdf', exportPdf)
+    getPlatform().on('exportPdf', exportPdf)
+    return () => getPlatform().off('exportPdf', exportPdf)
   }, [])
 
   // desktop section - start
@@ -473,7 +462,7 @@ const App = () => {
       try {
         // Check if current file has unsaved changes
         if (isTextChanged) {
-          const confirmResult = await ipcRenderer.invoke('show-message-box', {
+          const confirmResult = await getPlatform().showMessageBox({
             type: 'warning',
             buttons: ['Save', 'Discard', 'Cancel'],
             defaultId: 0,
@@ -489,11 +478,11 @@ const App = () => {
             // Save current file first
             await new Promise(resolve => {
               const saveHandler = () => {
-                vmd.off('file-saved', saveHandler)
+                getPlatform().off('file-saved', saveHandler)
                 resolve(true)
               }
-              vmd.on('file-saved', saveHandler)
-              vmd.saveFile({ content: textRef.current, filePath })
+              getPlatform().on('file-saved', saveHandler)
+              getPlatform().saveFile({ content: textRef.current, filePath })
             })
           }
           // If response === 1 (Discard), continue without saving
@@ -527,9 +516,9 @@ const App = () => {
         setTextChanged(false)
       }
     }
-    vmd.on('file', handlerContent)
+    getPlatform().on('file', handlerContent)
     return () => {
-      vmd.off('file', handlerContent)
+      getPlatform().off('file', handlerContent)
     }
   }, [isTextChanged, filePath])
 
@@ -554,9 +543,9 @@ const App = () => {
         }
       })
     }
-    vmd.on('file-changed-on-disk', handleFileChangedOnDisk)
+    getPlatform().on('file-changed-on-disk', handleFileChangedOnDisk)
     return () => {
-      vmd.off('file-changed-on-disk', handleFileChangedOnDisk)
+      getPlatform().off('file-changed-on-disk', handleFileChangedOnDisk)
     }
   }, [])
 
@@ -565,7 +554,7 @@ const App = () => {
   // resolution we stat the file: if mtime is unchanged we serve from cache,
   // otherwise we re-read. fs.statSync is fast enough for per-render checks
   // and saves the larger cost of re-parsing the included document.
-  const includeCacheRef = React.useRef<Map<string, { source: string; mtime: number }>>(new Map())
+  const includeCacheRef = React.useRef<IncludeCache>(new Map())
   // Cache for glob expansion results, keyed by `baseDir|pattern`. Walking
   // the filesystem is the slowest step in =include resolution; the same
   // glob is otherwise re-evaluated on every preview re-render (parent
@@ -595,19 +584,10 @@ const App = () => {
   // is unchanged, so the cost of a forced re-render is one stat per
   // active include.
   React.useEffect(() => {
-    const path = require('path')
     const handler = (_evt: unknown, payload: { absPath?: string } | undefined) => {
       const absPath = payload?.absPath
       if (!absPath) return
-      const ext = path.extname(absPath).toLowerCase()
-      if (!['.podlite', '.pod6', '.md', '.markdown'].includes(ext)) return
-      const target = path.resolve(absPath)
-      for (const k of Array.from(includeCacheRef.current.keys())) {
-        if (path.resolve(k) === target) includeCacheRef.current.delete(k)
-      }
-      // The expansion cache holds lists of files that match a glob; a
-      // newly created or deleted file changes those lists, so flush it.
-      expandCacheRef.current.clear()
+      if (!onIncludeTargetChanged(getPaths(), includeCacheRef.current, expandCacheRef.current, absPath)) return
       // Bump the version unconditionally: a file that previously had no
       // cache entry (e.g. a brand-new file matching a glob pattern) won't
       // be picked up unless we re-render. The mtime check inside
@@ -615,118 +595,21 @@ const App = () => {
       // per active include.
       setIncludeChangeVersion(v => v + 1)
     }
-    vmd.on('include-target-changed', handler)
+    getPlatform().on('include-target-changed', handler)
     return () => {
-      vmd.off('include-target-changed', handler)
+      getPlatform().off('include-target-changed', handler)
     }
   }, [])
 
-  const includeReader: IncludeReader = React.useCallback((targetPath, baseDir) => {
-    try {
-      const path = require('path')
-      const fs = require('fs')
-      const absPath = path.isAbsolute(targetPath) ? targetPath : path.resolve(baseDir ?? '.', targetPath)
-      const stat = fs.statSync(absPath)
-      const mtime = stat.mtimeMs
-      const cached = includeCacheRef.current.get(absPath)
-      if (cached && cached.mtime === mtime) return cached.source
-      const source = fs.readFileSync(absPath, 'utf8')
-      includeCacheRef.current.set(absPath, { source, mtime })
-      return source
-    } catch {
-      return null
-    }
-  }, [])
+  const includeReader: IncludeReader = React.useMemo(
+    () => makeIncludeReader(getPaths(), getPlatform(), includeCacheRef.current),
+    [],
+  )
 
-  const expandPaths: ExpandPaths = React.useCallback((pattern, baseDir) => {
-    const cacheKey = `${baseDir ?? ''}|${pattern}`
-    const cached = expandCacheRef.current.get(cacheKey)
-    if (cached) return cached
-    try {
-      const path = require('path')
-      const fs = require('fs')
-      const absRoot = path.isAbsolute(pattern) ? path.parse(pattern).root : path.resolve(baseDir ?? '.')
-
-      // Convert a glob to a RegExp anchored to a normalised forward-slash path.
-      //   **/   →  (?:.*/)?     zero or more directory segments
-      //   **    →  .*           any chars including /
-      //   *     →  [^/]*        any chars within a segment
-      //   ?     →  [^/]         single char within a segment
-      const globToRe = (g: string): RegExp => {
-        let re = ''
-        let i = 0
-        while (i < g.length) {
-          const c = g[i]
-          const next = g[i + 1]
-          if (c === '*' && next === '*' && g[i + 2] === '/') {
-            re += '(?:.*/)?'
-            i += 3
-          } else if (c === '*' && next === '*') {
-            re += '.*'
-            i += 2
-          } else if (c === '*') {
-            re += '[^/]*'
-            i += 1
-          } else if (c === '?') {
-            re += '[^/]'
-            i += 1
-          } else if (/[\\^$.()+|{}[\]]/.test(c)) {
-            re += '\\' + c
-            i += 1
-          } else {
-            re += c
-            i += 1
-          }
-        }
-        return new RegExp(`^${re}$`)
-      }
-
-      const normalize = (p: string) => p.replace(/\\/g, '/').replace(/^\.\//, '')
-      const targetGlob = path.isAbsolute(pattern)
-        ? normalize(pattern)
-        : normalize(path.resolve(baseDir ?? '.', pattern)).replace(normalize(absRoot) + '/', '')
-      const rx = globToRe(targetGlob)
-
-      // Walk only the smallest subtree that could possibly match — the
-      // segments preceding the first glob character. For
-      // `00-DayByDay/2026/04/*.podlite` this is `00-DayByDay/2026/04/`,
-      // which avoids descending into thousands of unrelated files in a
-      // large knowledge base.
-      const segments = targetGlob.split('/')
-      let fixedDepth = 0
-      for (let i = 0; i < segments.length - 1; i++) {
-        if (/[*?[]/.test(segments[i])) break
-        fixedDepth++
-      }
-      const fixedPrefix = segments.slice(0, fixedDepth).join('/')
-      const walkRoot = fixedPrefix ? path.join(absRoot, fixedPrefix) : absRoot
-
-      const matches: string[] = []
-      const walk = (dir: string) => {
-        let entries: any[]
-        try {
-          entries = fs.readdirSync(dir, { withFileTypes: true })
-        } catch {
-          return
-        }
-        for (const entry of entries) {
-          if (entry.name.startsWith('.')) continue
-          const full = path.join(dir, entry.name)
-          if (entry.isDirectory()) {
-            walk(full)
-          } else if (entry.isFile()) {
-            const rel = normalize(path.relative(absRoot, full))
-            if (rx.test(rel)) matches.push(full)
-          }
-        }
-      }
-      walk(walkRoot)
-      expandCacheRef.current.set(cacheKey, matches)
-      return matches
-    } catch {
-      return []
-    }
-  }, [])
+  const expandPaths: ExpandPaths = React.useMemo(
+    () => makeExpandPaths(getPaths(), getPlatform(), expandCacheRef.current),
+    [],
+  )
 
   // one resolver per document: the pictures keep their resolver between edits, so they are not read
   // again and do not blink on every key
@@ -735,75 +618,10 @@ const App = () => {
     return onConvertSource(text, filePath, false, includeReader, expandPaths, previewImages)
   }
 
-  const saveAsset: SaveAssetCallback = React.useCallback(async (file, source) => {
-    const currentPath = filePathRef.current
-    if (!currentPath) {
-      await vmd.showMessageBox({
-        type: 'info',
-        message: 'Save the file first',
-        detail:
-          'Images are stored in a "media/" folder next to your document. Save this file to a location, then paste or drop the image again.',
-        buttons: ['OK'],
-      })
-      return null
-    }
-    const path = vmd.path
-    const fs = vmd.fs
-    const mediaDir = path.join(path.dirname(currentPath), 'media')
-
-    // If a dropped file already lives inside this document's media/ folder,
-    // just reference it in place — don't copy or rename. Electron 32+ removed
-    // the legacy `File.path` property; use webUtils.getPathForFile() instead.
-    if (source === 'drop') {
-      const existingPath = vmd.getPathForFile ? vmd.getPathForFile(file) : (file as { path?: string }).path
-      if (existingPath) {
-        const resolved = path.resolve(existingPath)
-        const absMediaDir = path.resolve(mediaDir)
-        const prefix = absMediaDir + path.sep
-        if (resolved === absMediaDir || resolved.startsWith(prefix)) {
-          return path.join('media', path.relative(absMediaDir, resolved))
-        }
-      }
-    }
-
-    fs.mkdirSync(mediaDir, { recursive: true })
-
-    const mimeToExt: Record<string, string> = {
-      'image/png': 'png',
-      'image/jpeg': 'jpg',
-      'image/gif': 'gif',
-      'image/webp': 'webp',
-      'image/svg+xml': 'svg',
-    }
-
-    let filename: string
-    if (source === 'paste') {
-      const now = new Date()
-      const pad = (n: number) => String(n).padStart(2, '0')
-      const stamp =
-        `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}` +
-        `-${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`
-      const ext = mimeToExt[file.type] || 'png'
-      filename = `${stamp}-screenshot.${ext}`
-    } else {
-      const baseName = file.name || 'image'
-      const dot = baseName.lastIndexOf('.')
-      const stem = dot > 0 ? baseName.slice(0, dot) : baseName
-      const ext = dot > 0 ? baseName.slice(dot + 1) : mimeToExt[file.type] || 'bin'
-      let candidate = `${stem}.${ext}`
-      let n = 2
-      while (fs.existsSync(path.join(mediaDir, candidate))) {
-        candidate = `${stem}-${n}.${ext}`
-        n++
-      }
-      filename = candidate
-    }
-
-    const fullPath = path.join(mediaDir, filename)
-    const buffer = Buffer.from(await file.arrayBuffer())
-    fs.writeFileSync(fullPath, buffer)
-    return path.join('media', filename)
-  }, [])
+  const saveAsset: SaveAssetCallback = React.useCallback(
+    (file, source) => saveAssetFile(getPaths(), getPlatform(), file, source, filePathRef.current, new Date()),
+    [],
+  )
 
   return (
     <Editor2
@@ -822,22 +640,9 @@ const App = () => {
           processedUrl = url.split('|').slice(1).join('|').trim()
         }
 
-        // Handle file scheme with relative paths
-        if (processedUrl?.startsWith('file:')) {
-          const filePathOpen = processedUrl.replace('file:', '')
-
-          // Filenames that don't begin with / or ~ are relative to current document's location
-          if (!filePathOpen.startsWith('/') && !filePathOpen.startsWith('~')) {
-            // Get directory from global filepath variable
-            const path = require('path')
-            const currentDocDir = path.dirname(filePath)
-
-            // Convert relative path to absolute
-            const absolutePath = path.resolve(currentDocDir, filePathOpen)
-            processedUrl = `file://${absolutePath}`
-          }
-        }
-        vmd.onOpenUrl(processedUrl)
+        // a relative file: link opens next to the document; ~ is not expanded here
+        processedUrl = resolveFileLink(getPaths(), processedUrl, filePath, null)
+        getPlatform().openUrl(processedUrl)
       }}
       makePreviewComponent={onConvertSourceComponent}
       value={text}
