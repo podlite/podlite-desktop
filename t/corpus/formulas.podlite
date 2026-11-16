@@ -1,0 +1,10 @@
+=begin pod
+=head1 Formulas
+
+=formula
+x = \frac{-b \pm \sqrt{b^2 - 4ac}}{2a}
+
+=para
+The theorem F<a^2 + b^2 = c^2> holds for right triangles.
+
+=end pod

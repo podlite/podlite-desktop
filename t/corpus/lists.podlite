@@ -1,0 +1,12 @@
+=begin pod
+=head1 Lists
+
+=item [ ] an open task
+=item [x] a done task
+
+=for head2 :folded
+Folded section
+
+Hidden until opened.
+
+=end pod
