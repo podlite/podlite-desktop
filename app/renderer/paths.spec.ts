@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { execFileSync } from 'child_process'
 import * as nodePath from 'path'
 import { makePaths } from './paths'

@@ -17,3 +17,5 @@ tsconfig.json
 build
 dist
 
+# the golden corpus is data compared byte for byte
+t/corpus/golden

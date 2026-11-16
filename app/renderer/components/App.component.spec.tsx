@@ -1,5 +1,5 @@
 // block ids are random, and they would land in the snapshots below
-jest.mock('nanoid', () => ({ nanoid: () => 'id' }))
+vi.mock('nanoid', () => ({ nanoid: () => 'id' }))
 
 import { onConvertSource } from './App'
 import { setPlatform } from '../platform'

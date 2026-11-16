@@ -1,0 +1,96 @@
+import type { Platform, ShellListener } from './types'
+import { setPlatform } from '../renderer/platform'
+
+// What the adapter needs from Tauri, passed in so a test can hand in its own. The real one is @tauri-apps/api.
+export type TauriApi = {
+  invoke: <T>(command: string, args?: Record<string, unknown>) => Promise<T>
+  listen: <T>(event: string, handler: (event: { payload: T }) => void) => Promise<() => void>
+}
+
+// what the shell tells once at start, so the platform can answer the interface synchronously
+export type TauriStart = { homeDir: string; cwd: string; pathKind: 'posix' | 'win32' }
+
+// The shell of this stage opens a window with a new document; files, dialogs and export come with stage 5.
+// Until then a call the shell cannot do gives a clear refusal and never an unhandled one: a synchronous file
+// call throws (the interface catches it, as it does a missing file), a promise is rejected or answered with
+// cancel, a fire-and-forget call is a no-op that says so in the console.
+const notYet = (what: string) => `${what}: not in the Tauri shell yet`
+
+export const createTauriPlatform = (api: TauriApi, start: TauriStart): Platform => {
+  // one subscription per listener; off may come before listen has answered
+  const subscriptions = new Map<ShellListener<any>, { unlisten?: () => void; dropped: boolean }>()
+  const quiet = (what: string) => () => console.warn(notYet(what))
+  const refuse = (what: string) => (): never => {
+    throw new Error(notYet(what))
+  }
+  return {
+    pathKind: start.pathKind,
+    on<T>(channel: string, listener: ShellListener<T>) {
+      const entry: { unlisten?: () => void; dropped: boolean } = { dropped: false }
+      subscriptions.set(listener, entry)
+      // the interface reads the first argument as an event object and the second as the payload
+      api
+        .listen<T>(channel, event => listener({}, event.payload))
+        .then(unlisten => {
+          if (entry.dropped) unlisten()
+          else entry.unlisten = unlisten
+        })
+        .catch(() => console.warn(notYet(`listen to ${channel}`)))
+    },
+    off: (_channel, listener) => {
+      const entry = subscriptions.get(listener)
+      if (!entry) return
+      subscriptions.delete(listener)
+      entry.dropped = true
+      entry.unlisten?.()
+    },
+    saveFile: quiet('saveFile'),
+    saveFileAs: quiet('saveFileAs'),
+    setWindowTitle: title => {
+      api.invoke('set_title', { title }).catch(() => console.warn(notYet('setWindowTitle')))
+    },
+    openUrl: url => {
+      api.invoke('open_url', { url }).catch(() => console.warn(notYet('openUrl')))
+    },
+    // no dialog yet: every question is answered as if cancelled
+    showMessageBox: options =>
+      Promise.resolve({
+        response: options.cancelId ?? (options.buttons && options.buttons.length > 0 ? options.buttons.length - 1 : 0),
+      }),
+    showSaveDialog: () => Promise.resolve({ canceled: true }),
+    htmlToPdf: () => Promise.reject(new Error(notYet('htmlToPdf'))),
+    readMediaAsDataUrl: path =>
+      api
+        .invoke<string | null>('read_media_as_data_url', { path })
+        .catch(() => null),
+    homeDir: () => start.homeDir,
+    cwd: () => start.cwd,
+    driveCwd: () => undefined,
+    pathForFile: () => undefined,
+    readTextFile: refuse('readTextFile'),
+    writeTextFile: refuse('writeTextFile'),
+    writeBinaryFile: refuse('writeBinaryFile'),
+    modifiedTime: refuse('modifiedTime'),
+    exists: () => false,
+    makeDir: refuse('makeDir'),
+    listDir: () => [],
+  }
+}
+
+// the system the window runs on, from the user agent: the shell has not said it yet when the page starts
+const pathKindOf = (userAgent: string): 'posix' | 'win32' => (/Windows/.test(userAgent) ? 'win32' : 'posix')
+
+// asks the shell what the platform answers synchronously, then sets the platform; the interface mounts after
+export const startTauriPlatform = async (api?: TauriApi): Promise<void> => {
+  const tauri: TauriApi =
+    api ??
+    (await (async () => {
+      const [{ invoke }, { listen }] = await Promise.all([
+        import('@tauri-apps/api/core'),
+        import('@tauri-apps/api/event'),
+      ])
+      return { invoke, listen } as TauriApi
+    })())
+  const [homeDir, cwd] = await Promise.all([tauri.invoke<string>('home_dir'), tauri.invoke<string>('cwd')])
+  setPlatform(createTauriPlatform(tauri, { homeDir, cwd, pathKind: pathKindOf(navigator.userAgent) }))
+}

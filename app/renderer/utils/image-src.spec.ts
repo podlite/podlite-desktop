@@ -3,7 +3,7 @@ import { makeImageResolver } from './image-src'
 describe('makeImageResolver', () => {
   it('a local picture is read once into a data URL, however often it is asked for', async () => {
     let answer: (v: string | null) => void = () => {}
-    const read = jest.fn(() => new Promise<string | null>(resolve => (answer = resolve)))
+    const read = vi.fn(() => new Promise<string | null>(resolve => (answer = resolve)))
     const images = makeImageResolver(read)
     const first = images.imageSrc('file:///docs/a.png', '/docs')
     const again = images.imageSrc('file:///docs/a.png', '/docs')
@@ -29,7 +29,7 @@ describe('makeImageResolver', () => {
   })
 
   it('a video, a remote picture and a relative address are given back at once, unread', () => {
-    const read = jest.fn()
+    const read = vi.fn()
     const images = makeImageResolver(read)
     expect(images.imageSrc('file:///docs/clip.mp4')).toBe('file:///docs/clip.mp4')
     expect(images.imageSrc('file:///docs/clip.mov')).toBe('file:///docs/clip.mov')

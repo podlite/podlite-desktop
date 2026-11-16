@@ -1,7 +1,10 @@
 {
-  "include": ["app", "types"],
+  "include": ["app/renderer", "app/platform", "src"],
   "compilerOptions": {
-    "target": "es2018",
+    "target": "es2020",
+    "module": "esnext",
+    "isolatedModules": true,
+    "types": ["vite/client"],
     "moduleResolution": "node",
     "jsx": "react",
     "baseUrl": "./",

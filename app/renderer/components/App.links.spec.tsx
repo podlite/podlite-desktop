@@ -1,5 +1,5 @@
 // block ids are random, and they would land in the markup
-jest.mock('nanoid', () => ({ nanoid: () => 'id' }))
+vi.mock('nanoid', () => ({ nanoid: () => 'id' }))
 
 import React from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'

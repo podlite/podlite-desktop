@@ -1,18 +1,19 @@
+import { vi } from 'vitest'
 import { Platform } from '../app/platform/types'
 
 // a platform layer that touches nothing; tests replace the calls they look at
 export const fakePlatform = (overrides: Partial<Platform> = {}): Platform => ({
   pathKind: 'posix',
-  on: jest.fn(),
-  off: jest.fn(),
-  saveFile: jest.fn(),
-  saveFileAs: jest.fn(),
-  setWindowTitle: jest.fn(),
-  openUrl: jest.fn(),
-  showMessageBox: jest.fn(() => Promise.resolve({ response: 0 })),
-  showSaveDialog: jest.fn(() => Promise.resolve({ canceled: true })),
-  htmlToPdf: jest.fn(() => Promise.resolve(new Uint8Array())),
-  readMediaAsDataUrl: jest.fn(() => Promise.resolve(null)),
+  on: vi.fn(),
+  off: vi.fn(),
+  saveFile: vi.fn(),
+  saveFileAs: vi.fn(),
+  setWindowTitle: vi.fn(),
+  openUrl: vi.fn(),
+  showMessageBox: vi.fn(() => Promise.resolve({ response: 0 })),
+  showSaveDialog: vi.fn(() => Promise.resolve({ canceled: true })),
+  htmlToPdf: vi.fn(() => Promise.resolve(new Uint8Array())),
+  readMediaAsDataUrl: vi.fn(() => Promise.resolve(null)),
   homeDir: () => '/home/user',
   cwd: () => '/work',
   driveCwd: () => undefined,
@@ -20,13 +21,13 @@ export const fakePlatform = (overrides: Partial<Platform> = {}): Platform => ({
   readTextFile: () => {
     throw new Error('no file')
   },
-  writeTextFile: jest.fn(),
-  writeBinaryFile: jest.fn(),
+  writeTextFile: vi.fn(),
+  writeBinaryFile: vi.fn(),
   modifiedTime: () => {
     throw new Error('no file')
   },
   exists: () => false,
-  makeDir: jest.fn(),
+  makeDir: vi.fn(),
   listDir: () => [],
   ...overrides,
 })
