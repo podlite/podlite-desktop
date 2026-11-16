@@ -18,9 +18,11 @@
     "build": "tsc --noEmit && vite build",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
-    "format": "npx prettier --write '**/*.{js,jsx,ts,tsx,json,md,mjs}'"
+    "format": "npx prettier --write '**/*.{js,jsx,ts,tsx,json,md,mjs}'",
+    "tauri": "tauri"
   },
   "devDependencies": {
+    "@tauri-apps/cli": "^2.12.3",
     "@types/jsdom": "^16",
     "@types/node": "^22.0.0",
     "@types/react": "^17.0.0",
