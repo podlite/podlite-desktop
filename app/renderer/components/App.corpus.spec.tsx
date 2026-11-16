@@ -5,11 +5,11 @@
 // Writing a missing golden needs PODLITE_CORPUS_WRITE=1; without it a missing golden fails.
 
 // block ids are random, and they would land in the goldens
-jest.mock('nanoid', () => ({ nanoid: () => 'id' }))
+vi.mock('nanoid', () => ({ nanoid: () => 'id' }))
 // highlighting answers at once and says which language it was asked for
-jest.mock('@podlite/highlight/lib/shiki', () => ({
-  ...jest.requireActual('@podlite/highlight/lib/shiki'),
-  codeToThemedHtml: jest.fn(({ code, language }) =>
+vi.mock('podlite-highlight-shiki', async importOriginal => ({
+  ...(await importOriginal<object>()),
+  codeToThemedHtml: vi.fn(({ code, language }) =>
     Promise.resolve(
       `<pre class="shiki" data-lang="${language}"><code>${String(code)
         .replace(/&/g, '&amp;')
@@ -17,10 +17,12 @@ jest.mock('@podlite/highlight/lib/shiki', () => ({
     ),
   ),
 }))
-// a diagram is drawn as a fixed picture
-jest.mock('mermaid', () => ({
-  initialize: () => {},
-  render: () => Promise.resolve({ svg: '<svg data-test="diagram"><rect></rect></svg>' }),
+// a diagram is drawn as a fixed picture; mermaid publishes a default export, and so does its replacement
+vi.mock('mermaid', () => ({
+  default: {
+    initialize: () => {},
+    render: () => Promise.resolve({ svg: '<svg data-test="diagram"><rect></rect></svg>' }),
+  },
 }))
 
 import React from 'react'
@@ -70,7 +72,7 @@ const corpusPlatform = fakePlatform({
 })
 setPlatform(corpusPlatform)
 
-const { onConvertSource, prepareHTML } = require('./App')
+import { onConvertSource, prepareHTML } from './App'
 
 type Sign = { selector?: string; count?: number; text?: string; absent?: string; known?: string }
 type Entry = { doc: string; construct: string; norm: string; signs: Sign[]; preview?: Sign[]; export?: Sign[] }
@@ -141,7 +143,7 @@ describe.each(manifest.map(e => [e.doc, e] as [string, Entry]))('corpus %s', (do
   })
 
   it('export: signs, golden', async () => {
-    const warn = jest.spyOn(console, 'warn').mockImplementation(() => {})
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
     try {
       const html: string = await prepareHTML(text, file)
       // the export does not keep going on what is left to draw: a golden is never taken from a half-drawn page

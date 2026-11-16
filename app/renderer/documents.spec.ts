@@ -52,7 +52,7 @@ const memoryFiles = (initial: Record<string, string>) => {
       written.set(p, bytes)
     },
     pathForFile: (_file: File): string | undefined => undefined,
-    showMessageBox: jest.fn(() => Promise.resolve({ response: 0 })),
+    showMessageBox: vi.fn(() => Promise.resolve({ response: 0 })),
   }
 }
 
@@ -161,7 +161,7 @@ describe('expanding an include pattern', () => {
   })
   it('serves a repeated pattern from the cache', () => {
     const cache = new Map<string, string[]>()
-    const listDir = jest.fn(files.listDir)
+    const listDir = vi.fn(files.listDir)
     const expand = makeExpandPaths(posix, { listDir }, cache)
     expand('2026/04/*.podlite', '/kb')
     const calls = listDir.mock.calls.length

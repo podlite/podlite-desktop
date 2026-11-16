@@ -5,7 +5,6 @@
   "license": "MIT",
   "version": "0.9.0",
   "description": "Podlite markup editor with live preview; Markdown files open natively",
-  "main": "build/main.js",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/podlite/podlite-desktop.git"
@@ -15,295 +14,37 @@
     "url": "https://github.com/podlite/podlite-desktop/issues"
   },
   "scripts": {
-    "start": "run-s build watch",
-    "clean": "rm -rf build release .cache",
-    "release": "yarn clean && yarn build && cp -r assets/appx build/ && electron-builder build --mac --win --linux --publish=never",
-    "release:mas": "yarn clean && yarn build && cp -r assets/* build/ && electron-builder build --mac mas --universal --publish=never",
-    "release:appx": "yarn clean && yarn build && cp -r assets/appx build/ && electron-builder build --win appx --publish=never",
-    "release:snap": "yarn clean && yarn build && electron-builder build --linux snap --publish=never",
-    "release:dev": "PYTHON_PATH=/usr/local/bin/python CSC_IDENTITY_AUTO_DISCOVERY=false electron-builder build -mwl --publish=never",
-    "release:ci-mac": "yarn clean && yarn build && electron-builder --mac dmg zip --x64 --arm64 --publish=never",
-    "release:ci-win": "yarn clean && yarn build && electron-builder --win nsis zip --publish=never",
-    "release:ci-linux": "yarn clean && yarn build && electron-builder --linux AppImage --publish=never",
-    "build": "run-s 'build:*'",
-    "build:clean": "run-s clean",
-    "build:electron": "mkdir -p build; cp dist-assets/icon.png  build && NODE_PRESERVE_SYMLINKS=1 webpack",
-    "watch": "run-p -r webpack:watch electron:start",
-    "electron:start": "wait-on http-get://localhost:1124 &&  nodemon --watch build/main.js --exec \"electron .\"",
-    "webpack:watch": "mkdir -p build ; cp dist-assets/icon.png  build  && webpack serve --config webpack.config.js  --port 1124",
-    "test": "run-s \"test:jest {@}\" --",
-    "test:jest": "jest",
-    "format": "npx prettier --write '**/*.{js,jsx,ts,tsx,json,md,mjs}'",
-    "lint": "tslint app/**/*.ts{,x}",
-    "release:stores": "bash scripts/release-stores.sh"
-  },
-  "build": {
-    "productName": "podlite",
-    "appId": "org.podlite.podlite",
-    "publish": [
-      {
-        "provider": "github",
-        "owner": "podlite",
-        "repo": "podlite-desktop"
-      }
-    ],
-    "fileAssociations": [
-      {
-        "ext": "pod6",
-        "name": "Podlite Text",
-        "role": "Editor"
-      },
-      {
-        "ext": "rakudoc",
-        "name": "Podlite Text",
-        "role": "Editor"
-      },
-      {
-        "ext": "podlite",
-        "name": "Podlite Text",
-        "role": "Editor"
-      },
-      {
-        "ext": "md",
-        "name": "Markdown",
-        "role": "Editor",
-        "mimeType": "text/markdown"
-      },
-      {
-        "ext": "markdown",
-        "name": "Markdown",
-        "role": "Editor",
-        "mimeType": "text/markdown"
-      },
-      {
-        "ext": "mkdn",
-        "name": "Markdown",
-        "role": "Editor",
-        "mimeType": "text/markdown"
-      },
-      {
-        "ext": "mkd",
-        "name": "Markdown",
-        "role": "Editor",
-        "mimeType": "text/markdown"
-      },
-      {
-        "ext": "mdown",
-        "name": "Markdown",
-        "role": "Editor",
-        "mimeType": "text/markdown"
-      }
-    ],
-    "files": [
-      "app/**",
-      "!app/main/main.ts",
-      "!app/main/tests/**",
-      "!app/renderer/**",
-      "!app/platform/**",
-      "!app/**/*.map",
-      "build/**",
-      "!build/**/*.map",
-      "vendors/**"
-    ],
-    "afterPack": "./assets/after-pack.js",
-    "afterSign": "./assets/notarize.js",
-    "mac": {
-      "target": [
-        {
-          "target": "dmg",
-          "arch": [
-            "x64",
-            "arm64"
-          ]
-        },
-        {
-          "target": "zip",
-          "arch": [
-            "x64",
-            "arm64"
-          ]
-        }
-      ],
-      "category": "public.app-category.productivity",
-      "hardenedRuntime": true,
-      "entitlements": "./assets/entitlements.mac.plist",
-      "extendInfo": {
-        "ITSAppUsesNonExemptEncryption": false
-      }
-    },
-    "dmg": {
-      "icon": "dist-assets/dmg-icon.icns",
-      "title": "${productName} ${version}",
-      "window": {
-        "x": 200,
-        "y": 160,
-        "width": 550,
-        "height": 400
-      },
-      "contents": [
-        {
-          "x": 160,
-          "y": 250
-        },
-        {
-          "x": 300,
-          "y": 250,
-          "type": "link",
-          "path": "/Applications"
-        }
-      ]
-    },
-    "mas": {
-      "hardenedRuntime": false,
-      "entitlements": "./build/entitlements.mas.plist",
-      "gatekeeperAssess": false,
-      "entitlementsInherit": "./build/entitlements.mas.inherit.plist",
-      "provisioningProfile": "build/podlite_mac_store.provisionprofile"
-    },
-    "win": {
-      "publisherName": "Aliaksandr Zahatski",
-      "target": [
-        {
-          "target": "nsis",
-          "arch": [
-            "x64"
-          ]
-        },
-        {
-          "target": "zip",
-          "arch": [
-            "x64"
-          ]
-        },
-        {
-          "target": "appx"
-        }
-      ]
-    },
-    "nsis": {
-      "artifactName": "Podlite-Setup-${version}.${ext}",
-      "installerIcon": "dist-assets/win-installer.ico",
-      "differentialPackage": false,
-      "packElevateHelper": false
-    },
-    "appx": {
-      "applicationId": "Podliteeditor",
-      "displayName": "Podlite editor",
-      "identityName": "47729AliaksandrZahatski.Podliteeditor",
-      "publisher": "CN=5968156C-353D-4283-B776-80E86403C833",
-      "showNameOnTiles": false,
-      "backgroundColor": "#6b479c"
-    },
-    "linux": {
-      "category": "Development",
-      "icon": "dist-assets/linux-icon",
-      "target": [
-        {
-          "target": "AppImage",
-          "arch": [
-            "x64"
-          ]
-        },
-        {
-          "target": "snap",
-          "arch": [
-            "x64"
-          ]
-        }
-      ]
-    },
-    "appImage": {
-      "artifactName": "Podlite-${version}.${ext}"
-    },
-    "snap": {
-      "plugs": [
-        "default"
-      ],
-      "allowNativeWayland": true,
-      "environment": {
-        "ELECTRON_OZONE_PLATFORM_HINT": "auto"
-      }
-    },
-    "directories": {
-      "output": "release",
-      "buildResources": "dist-assets"
-    }
-  },
-  "jest": {
-    "verbose": true,
-    "collectCoverageFrom": [
-      "app/renderer/**",
-      "!app/renderer/index.tsx",
-      "!app/renderer/tests/**",
-      "!app/renderer/.parcel/**"
-    ],
-    "transform": {
-      "^.+\\.tsx?$": "babel-jest"
-    },
-    "testRegex": "(/__tests__/.*|(\\.|/)(test|spec))\\.(jsx?|tsx?)$",
-    "moduleFileExtensions": [
-      "ts",
-      "tsx",
-      "js",
-      "jsx",
-      "json",
-      "node"
-    ]
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "format": "npx prettier --write '**/*.{js,jsx,ts,tsx,json,md,mjs}'"
   },
   "devDependencies": {
-    "@electron/notarize": "^3",
-    "@types/jest": "^24.8.0",
-    "@types/node": "^17.0.8",
-    "@types/react": "^16.14.0",
-    "@types/react-dom": "^16.8.4",
-    "@types/webpack": "latest",
-    "@yarnpkg/pnpify": "^3.1.1-rc.10",
+    "@types/jsdom": "^16",
+    "@types/node": "^22.0.0",
+    "@types/react": "^17.0.0",
+    "@types/react-dom": "^17.0.0",
+    "@vitejs/plugin-react": "^4.7.0",
     "@yarnpkg/sdks": "^2.6.0-rc.2",
-    "copy-webpack-plugin": "^10.2.0",
-    "css-loader": "^6.5.1",
-    "electron": "39.8.5",
-    "electron-builder": "^23.6.0",
-    "electron-devtools-installer": "^3.1.1",
     "events": "^3.3.0",
-    "html-webpack-plugin": "^5.5.0",
-    "jest": "26.6.3",
     "jest-serializer-html": "^7.0.0",
-    "mini-css-extract-plugin": "1.3.6",
-    "node-polyfill-webpack-plugin": "^1.1.4",
-    "nodemon": "^1.19.1",
+    "jsdom": "16.5.3",
     "npm-run-all": "^4.1.5",
-    "null-loader": "^4.0.1",
-    "pnp-webpack-plugin": "^1.7.0",
     "prettier": "^2.2.1",
-    "react-router-dom": "^5.0.1",
-    "style-loader": "^3.3.1",
-    "supports-color": "^9.2.1",
-    "ts-jest": "^26.5.5",
-    "ts-loader": "^9.2.6",
-    "ts-node": "^10.4.0",
-    "tslint": "^5.18.0",
-    "tslint-react": "^4.0.0",
-    "typescript": "^3.5.2",
-    "wait-on": "^6.0.0",
-    "webpack": "^5.76",
-    "webpack-cli": "^4.9.1",
-    "webpack-dev-server": "^4.7.2"
+    "typescript": "~5.8.3",
+    "vite": "^7.3.8",
+    "vitest": "^3.2.7"
   },
   "dependencies": {
     "@podlite/editor-react": "^0.0.91",
     "@podlite/schema": "^0.0.85",
     "@podlite/to-jsx": "^0.0.89",
-    "@types/react-router-dom": "^5.3.2",
-    "about-window": "1.15.2",
+    "@tauri-apps/api": "^2.12.4",
     "codemirror": "^6.0.2",
-    "electron-is-dev": "^1.1.0",
-    "electron-log": "^4.2.4",
-    "electron-updater": "^6.8.9",
-    "electron-util": "^0.14.2",
     "podlite": "^0.0.98",
     "react": "17.0.2",
-    "react-dom": "17.0.2",
-    "remove": "^0.1.5"
+    "react-dom": "17.0.2"
   },
   "resolutions": {
     "@babel/runtime": "7.29.7",

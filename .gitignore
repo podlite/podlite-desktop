@@ -4,6 +4,9 @@
 *.map
 /release/
 /build
+/dist
+/src-tauri/target
+/src-tauri/gen
 
 # dependencies
 /node_modules

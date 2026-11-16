@@ -1,9 +1,9 @@
 // block ids are random, and they would land in the exported HTML
-jest.mock('nanoid', () => ({ nanoid: () => 'id' }))
+vi.mock('nanoid', () => ({ nanoid: () => 'id' }))
 // the highlighting of code blocks answers when the test says so
-jest.mock('@podlite/highlight/lib/shiki', () => ({
-  ...jest.requireActual('@podlite/highlight/lib/shiki'),
-  codeToThemedHtml: jest.fn(),
+vi.mock('podlite-highlight-shiki', async importOriginal => ({
+  ...(await importOriginal<object>()),
+  codeToThemedHtml: vi.fn(),
 }))
 
 import React from 'react'
@@ -14,9 +14,10 @@ import { notDrawn } from '../utils/wait-drawn'
 import { setPlatform } from '../platform'
 import { fakePlatform } from '../../../t/fake-platform'
 
-const { prepareHTML } = require('./App')
+import { prepareHTML } from './App'
 beforeAll(() => setPlatform(fakePlatform()))
-const { codeToThemedHtml } = require('@podlite/highlight/lib/shiki')
+import { codeToThemedHtml as codeToThemedHtmlMock } from 'podlite-highlight-shiki'
+const codeToThemedHtml = (codeToThemedHtmlMock as unknown) as ReturnType<typeof vi.fn>
 
 const HIGHLIGHTED = '<pre class="shiki"><code><span style="color:#d73a49">say</span> 1</code></pre>'
 
@@ -24,12 +25,12 @@ const HIGHLIGHTED = '<pre class="shiki"><code><span style="color:#d73a49">say</s
 const settle = () => act(async () => {})
 
 describe('the export waits for the drawn document', () => {
-  beforeEach(() => jest.useFakeTimers())
-  afterEach(() => jest.useRealTimers())
+  beforeEach(() => vi.useFakeTimers())
+  afterEach(() => vi.useRealTimers())
 
   it('prepareHTML takes the HTML only when its wait has ended', async () => {
     let release: (left: string[]) => void = () => {}
-    const wait = jest.fn(() => new Promise<string[]>(resolve => (release = resolve)))
+    const wait = vi.fn(() => new Promise<string[]>(resolve => (release = resolve)))
     let done = false
     const html = prepareHTML('=para\nexported text\n', '/tmp/a.podlite', { wait }).then((h: string) => {
       done = true
@@ -37,7 +38,7 @@ describe('the export waits for the drawn document', () => {
     })
     await settle()
     await act(async () => {
-      jest.advanceTimersByTime(5000)
+      vi.advanceTimersByTime(5000)
     })
     await settle()
     expect(done).toBe(false)
@@ -61,7 +62,7 @@ describe('the export waits for the drawn document', () => {
     })
     await settle()
     await act(async () => {
-      jest.advanceTimersByTime(500)
+      vi.advanceTimersByTime(500)
     })
     await settle()
     expect(done).toBe(false)
@@ -69,7 +70,7 @@ describe('the export waits for the drawn document', () => {
     await act(async () => highlight(HIGHLIGHTED))
     await settle()
     await act(async () => {
-      jest.advanceTimersByTime(50)
+      vi.advanceTimersByTime(50)
     })
     await settle()
     expect(done).toBe(true)
@@ -92,7 +93,7 @@ describe('the export waits for the drawn document', () => {
     })
     await settle()
     await act(async () => {
-      jest.advanceTimersByTime(500)
+      vi.advanceTimersByTime(500)
     })
     await settle()
     expect(done).toBe(false)
@@ -100,7 +101,7 @@ describe('the export waits for the drawn document', () => {
     await act(async () => highlights.forEach(h => h(HIGHLIGHTED)))
     await settle()
     await act(async () => {
-      jest.advanceTimersByTime(50)
+      vi.advanceTimersByTime(50)
     })
     await settle()
     expect(done).toBe(true)
@@ -123,7 +124,7 @@ const exportOf = (text: string, read?: (path: string) => Promise<string | null>)
 const tick = async (ms: number) => {
   await settle()
   await act(async () => {
-    jest.advanceTimersByTime(ms)
+    vi.advanceTimersByTime(ms)
   })
   await settle()
 }
@@ -133,17 +134,17 @@ describe('the export resolves its pictures and waits for them', () => {
   // an address, and what is waited for is the address itself
   const complete = Object.getOwnPropertyDescriptor(HTMLImageElement.prototype, 'complete')
   beforeEach(() => {
-    jest.useFakeTimers()
+    vi.useFakeTimers()
     Object.defineProperty(HTMLImageElement.prototype, 'complete', { configurable: true, get: () => true })
   })
   afterEach(() => {
-    jest.useRealTimers()
+    vi.useRealTimers()
     if (complete) Object.defineProperty(HTMLImageElement.prototype, 'complete', complete)
   })
 
   it('a local picture: the export waits until the main process answers and holds the data URL', async () => {
     let answer: (v: string | null) => void = () => {}
-    const read = jest.fn(() => new Promise<string | null>(resolve => (answer = resolve)))
+    const read = vi.fn(() => new Promise<string | null>(resolve => (answer = resolve)))
     const { state } = exportOf('=picture a.png\n', read)
     await tick(500)
     expect(read).toHaveBeenCalledWith('/tmp/a.png')
@@ -163,7 +164,7 @@ describe('the export resolves its pictures and waits for them', () => {
   })
 
   it('a video keeps its file address: it is not read into the page', async () => {
-    const read = jest.fn(() => Promise.resolve('data:video/mp4;base64,AAAA'))
+    const read = vi.fn(() => Promise.resolve('data:video/mp4;base64,AAAA'))
     const { state } = exportOf('=picture clip.mp4\n', read)
     await tick(100)
     expect(state.done).toBe(true)
@@ -194,7 +195,7 @@ describe('the export resolves its pictures and waits for them', () => {
 
   it('without a reader of its own, the export reads a local picture through the platform layer', async () => {
     let answer: (v: string | null) => void = () => {}
-    const readMediaAsDataUrl = jest.fn(() => new Promise<string | null>(resolve => (answer = resolve)))
+    const readMediaAsDataUrl = vi.fn(() => new Promise<string | null>(resolve => (answer = resolve)))
     setPlatform(fakePlatform({ readMediaAsDataUrl }))
     try {
       const { state } = exportOf('=picture a.png\n')
@@ -211,7 +212,7 @@ describe('the export resolves its pictures and waits for them', () => {
   })
 
   it('a picture inside a link is resolved too', async () => {
-    const read = jest.fn(() => Promise.resolve('data:image/png;base64,BBBB'))
+    const read = vi.fn(() => Promise.resolve('data:image/png;base64,BBBB'))
     const { state } = exportOf('=para\nL<P<a picture|a.png>|https://example.org>\n', read)
     await tick(100)
     expect(read).toHaveBeenCalledWith('/tmp/a.png')
@@ -223,11 +224,11 @@ describe('the export resolves its pictures and waits for them', () => {
 
 describe('the export highlights a code block without a language as text', () => {
   beforeEach(() => {
-    jest.useFakeTimers()
+    vi.useFakeTimers()
     codeToThemedHtml.mockReset()
     codeToThemedHtml.mockImplementation(() => Promise.resolve(HIGHLIGHTED))
   })
-  afterEach(() => jest.useRealTimers())
+  afterEach(() => vi.useRealTimers())
 
   it.each([
     ['no :lang', '=begin code\nsay 1\n=end code\n'],
