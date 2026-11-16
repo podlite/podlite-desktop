@@ -1,0 +1,11 @@
+=begin pod
+=head1 Tables
+
+=begin table :caption('A table')
+    Name    | Value
+    ========|======
+    alpha   | 1
+    beta    | 2
+=end table
+
+=end pod

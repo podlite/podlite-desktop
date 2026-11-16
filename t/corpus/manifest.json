@@ -1,0 +1,134 @@
+[
+  {
+    "doc": "pictures.podlite",
+    "construct": "=picture with a caption, P<> in text",
+    "norm": "3135-3160",
+    "signs": [
+      { "selector": "img", "count": 2 },
+      { "selector": "img[src^='data:image/png']", "count": 2 },
+      { "text": "A dot near the document" }
+    ]
+  },
+  {
+    "doc": "video.podlite",
+    "construct": "=picture of a video (an extension of the app, not of the norm)",
+    "norm": "-",
+    "signs": [{ "selector": "video source[src='file:///corpus/media/clip.mp4']", "count": 1 }]
+  },
+  {
+    "doc": "formulas.podlite",
+    "construct": "=formula and F<>",
+    "norm": "3203-3216",
+    "signs": [
+      { "selector": ".formula mjx-container", "count": 1 },
+      { "selector": ".f-code mjx-container", "count": 1 }
+    ]
+  },
+  {
+    "doc": "diagram.podlite",
+    "construct": "=Mermaid",
+    "norm": "2162-2165",
+    "signs": [{ "selector": ".mermaid svg", "count": 1 }]
+  },
+  {
+    "doc": "code.podlite",
+    "construct": "code with a language, without one, with a caption",
+    "norm": "1392-1406",
+    "signs": [
+      { "selector": "code.shiki", "count": 3 },
+      { "selector": "[data-lang='raku']", "count": 2 },
+      { "selector": "[data-lang='text']", "count": 1 },
+      { "text": "A captioned block" }
+    ]
+  },
+  {
+    "doc": "code-config.podlite",
+    "construct": "=config code :lang",
+    "norm": "4289-4301",
+    "signs": [{ "selector": "[data-lang='javascript']", "count": 1 }]
+  },
+  {
+    "doc": "masked.podlite",
+    "construct": "G<>, :masked, a caption of P<> and a link title inside hidden content, G<> in code with :allow<G>",
+    "norm": "3664-3703",
+    "signs": [
+      { "absent": "hunter2" },
+      { "absent": "whole paragraph" },
+      { "absent": "secret caption" },
+      { "absent": "secret-title" },
+      { "absent": "abc123" },
+      { "text": "must not be exposed" }
+    ]
+  },
+  {
+    "doc": "toc-include.podlite",
+    "construct": "=toc with two equal headings, =include",
+    "norm": "2671-2674, 2753-2777",
+    "signs": [
+      { "selector": "a[href='#Same']", "count": 1 },
+      { "selector": "a[href='#Same-2']", "count": 1 }
+    ],
+    "preview": [{ "text": "Text that comes from the included document." }],
+    "export": [
+      {
+        "absent": "Text that comes from the included document.",
+        "known": "the export does not expand includes yet"
+      }
+    ]
+  },
+  {
+    "doc": "links.podlite",
+    "construct": "relative and home file links, a title, a new window, an anchor",
+    "norm": "3769-3770, 3994-4027",
+    "signs": [
+      { "selector": "a[href='file:///corpus/sub/x.podlite']", "count": 1 },
+      { "selector": "a[href='file:///home/user/h.podlite']", "count": 1 },
+      { "selector": "a[title='hint']", "count": 1 },
+      { "selector": "a[target='_blank']", "count": 1 },
+      { "selector": "a[href='#Target']", "count": 1 }
+    ]
+  },
+  {
+    "doc": "alias.podlite",
+    "construct": "=alias in text and a code alias inside a semantic block",
+    "norm": "-",
+    "signs": [{ "text": "Podlite Desktop" }, { "selector": "code.shiki", "count": 1 }]
+  },
+  {
+    "doc": "notes.md",
+    "construct": "a Markdown file",
+    "norm": "260-262",
+    "signs": [
+      { "text": "Notes in Markdown" },
+      { "selector": "li", "count": 2 },
+      { "selector": "code.shiki", "count": 1 }
+    ]
+  },
+  {
+    "doc": "markdown-block.podlite",
+    "construct": "=begin markdown with a fenced code block",
+    "norm": "3233-3279",
+    "signs": [
+      { "text": "A markdown heading" },
+      { "selector": "i", "count": 1 },
+      { "selector": "code.shiki", "count": 1 }
+    ]
+  },
+  {
+    "doc": "lists.podlite",
+    "construct": "checklist items and a folded section",
+    "norm": "1732-1735, 637-653",
+    "signs": [
+      { "selector": "input[type='checkbox']", "count": 2 },
+      { "selector": "input[type='checkbox'][checked]", "count": 1 },
+      { "selector": "details", "count": 1 },
+      { "selector": "details[open]", "count": 0 }
+    ]
+  },
+  {
+    "doc": "tables.podlite",
+    "construct": "a table with a header and a caption",
+    "norm": "1924-1953",
+    "signs": [{ "selector": "table", "count": 1 }, { "selector": "tr", "count": 3 }, { "text": "A table" }]
+  }
+]

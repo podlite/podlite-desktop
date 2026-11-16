@@ -1,0 +1,10 @@
+=begin pod
+=head1 Diagram
+
+=begin Mermaid
+graph LR
+  Parse --> Layout
+  Layout --> Write
+=end Mermaid
+
+=end pod

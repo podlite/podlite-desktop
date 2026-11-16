@@ -1,0 +1,22 @@
+=begin pod
+=head1 Hidden
+
+=para
+The password is G<hunter2> and must not be exposed.
+
+=for para :masked
+This whole paragraph is guarded.
+
+=begin DESCRIPTION :masked
+
+P<secret caption|media/dot.png>
+
+L<label|https://example.org :title<secret-title>>
+
+=end DESCRIPTION
+
+=begin code :allow<G>
+token = G<abc123>
+=end code
+
+=end pod
