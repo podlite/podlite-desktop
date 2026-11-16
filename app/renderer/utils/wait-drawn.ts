@@ -3,6 +3,8 @@
 // the limit only ends a wait that would never end.
 
 export interface WaitOptions {
+  // pictures whose address is still being resolved: they are not in the DOM yet
+  pending?: () => number
   limitMs?: number
   stepMs?: number
   sleep?: (ms: number) => Promise<void>
@@ -11,7 +13,7 @@ export interface WaitOptions {
 const realSleep = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms))
 
 // what is still not drawn, by kind ([] when everything is drawn)
-export function notDrawn(root: HTMLElement): string[] {
+export function notDrawn(root: HTMLElement, pending: () => number = () => 0): string[] {
   const left: string[] = []
   const count = (kind: string, n: number) => {
     if (n > 0) left.push(`${kind} ${n}`)
@@ -33,25 +35,21 @@ export function notDrawn(root: HTMLElement): string[] {
       c => !(c.parentElement as HTMLElement).classList.contains('shiki') && !c.closest('code.shiki'),
     ).length,
   )
+  count('picture resolving', pending())
   // a broken picture is complete as well: waiting for it would not bring it
-  count(
-    'image',
-    Array.from(root.querySelectorAll('img')).filter(
-      i => i.hasAttribute('data-src-pending') || !(i as HTMLImageElement).complete,
-    ).length,
-  )
+  count('image', Array.from(root.querySelectorAll('img')).filter(i => !(i as HTMLImageElement).complete).length)
   return left
 }
 
 // resolves to what was still not drawn when the wait ended
 export async function waitDrawn(root: HTMLElement, options: WaitOptions = {}): Promise<string[]> {
-  const { limitMs = 10000, stepMs = 50, sleep = realSleep } = options
-  let left = notDrawn(root)
+  const { pending, limitMs = 10000, stepMs = 50, sleep = realSleep } = options
+  let left = notDrawn(root, pending)
   for (let waited = 0; left.length > 0 && waited < limitMs; ) {
     const step = Math.min(stepMs, limitMs - waited)
     await sleep(step)
     waited += step
-    left = notDrawn(root)
+    left = notDrawn(root, pending)
   }
   return left
 }

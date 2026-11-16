@@ -8,6 +8,10 @@
 =item remove the unused mermaid 8 package; diagrams keep using mermaid 11
 =item opening a file that cannot be read, such as an online-only cloud file or one whose access was revoked, shows a message instead of closing the app
 =item HTML and PDF export wait until formulas, diagrams, highlighted code and pictures are drawn, instead of a fixed half second that could leave them out
+=item update the Podlite libraries to the v0.0.105 release: a table row between two C<====> rules is no longer coloured as a heading, and switching documents while typing no longer moves the caret to the end of the file
+=item links in a table of contents lead to the right heading when two headings have the same text, and a link keeps its title, its language and the C<:new> and C<:download> settings
+=item a picture written with C«P<>», like any other picture, is read through the app, and its caption inside hidden content stays hidden
+=item update dompurify to 3.4.18
 
 =end pod
 

@@ -4,6 +4,7 @@ jest.mock('nanoid', () => ({ nanoid: () => 'id' }))
 import { onConvertSource } from './App'
 import React from 'react'
 import ReactDOM from 'react-dom'
+import { act } from 'react-dom/test-utils'
 
 const root = document.body.appendChild(document.createElement('div'))
 
@@ -13,7 +14,8 @@ function render(jsx) {
 
 afterEach(() => ReactDOM.unmountComponentAtNode(root))
 
-it('accepts =Image', () => {
+// the picture's address is resolved after the render; with no main process to read it, it keeps its address
+it('accepts =Image', async () => {
   render(
     onConvertSource(
       `
@@ -23,6 +25,7 @@ sdsd
       '/tmp/test.pod6',
     ).result,
   )
+  await act(async () => {})
   expect(root.innerHTML).toMatchInlineSnapshot(`
     <div class="line-src"
          data-line="2"

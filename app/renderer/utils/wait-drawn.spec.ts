@@ -72,16 +72,18 @@ describe('waitDrawn waits for what is drawn after the render', () => {
     expect(c.now()).toBe(700)
   })
 
-  it('a picture swapped for a data URL at 700 ms', async () => {
+  it('a picture whose address is resolved at 700 ms: absent until then, drawn after', async () => {
     const c = clock()
-    const root = doc('<img src="file:///tmp/a.png" data-src-pending="">')
-    picture(root, true)
+    const root = doc('<p>text</p>')
+    let resolving = 1
     c.at(700, () => {
-      const img = root.querySelector('img') as HTMLImageElement
-      img.setAttribute('src', 'data:image/png;base64,AAAA')
-      img.removeAttribute('data-src-pending')
+      resolving = 0
+      root.innerHTML = '<img src="data:image/png;base64,AAAA">'
+      picture(root, true)
     })
-    expect(await waitDrawn(root, { sleep: c.sleep })).toEqual([])
+    expect(notDrawn(root, () => resolving)).toEqual(['picture resolving 1'])
+    expect(await waitDrawn(root, { pending: () => resolving, sleep: c.sleep })).toEqual([])
+    expect(c.now()).toBe(700)
     expect(root.innerHTML).toContain('data:image/png;base64,AAAA')
   })
 })

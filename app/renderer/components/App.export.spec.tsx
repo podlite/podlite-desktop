@@ -1,8 +1,8 @@
 // block ids are random, and they would land in the exported HTML
 jest.mock('nanoid', () => ({ nanoid: () => 'id' }))
 // the highlighting of code blocks answers when the test says so
-jest.mock('@podlite/editor-react/lib/shiki', () => ({
-  ...jest.requireActual('@podlite/editor-react/lib/shiki'),
+jest.mock('@podlite/highlight/lib/shiki', () => ({
+  ...jest.requireActual('@podlite/highlight/lib/shiki'),
   codeToThemedHtml: jest.fn(),
 }))
 
@@ -14,8 +14,8 @@ import { notDrawn } from '../utils/wait-drawn'
 // App takes ipcRenderer from window.require('electron') when it loads: set it before requiring App
 const ipcRenderer = { on: jest.fn(), invoke: jest.fn() }
 ;(window as any).require = jest.fn(() => ({ ipcRenderer, BrowserWindow: 'MOCKED@' }))
-const { prepareHTML, InlineImage } = require('./App')
-const { codeToThemedHtml } = require('@podlite/editor-react/lib/shiki')
+const { prepareHTML } = require('./App')
+const { codeToThemedHtml } = require('@podlite/highlight/lib/shiki')
 
 const HIGHLIGHTED = '<pre class="shiki"><code><span style="color:#d73a49">say</span> 1</code></pre>'
 
@@ -109,45 +109,141 @@ describe('the export waits for the drawn document', () => {
   })
 })
 
-describe('InlineImage marks a local picture until the main process answers', () => {
-  const root = document.body.appendChild(document.createElement('div'))
+// prepareHTML with the real wait under the fake clock: the export is done when its promise settles
+const exportOf = (text: string, read?: (path: string) => Promise<string | null>) => {
+  const state = { done: false, html: '' }
+  const promise = prepareHTML(text, '/tmp/a.podlite', read ? { read } : {}).then((h: string) => {
+    state.done = true
+    state.html = h
+    return h
+  })
+  return { state, promise }
+}
+const tick = async (ms: number) => {
+  await settle()
+  await act(async () => {
+    jest.advanceTimersByTime(ms)
+  })
+  await settle()
+}
+
+describe('the export resolves its pictures and waits for them', () => {
+  // jsdom loads no picture, so its img is never complete; here a picture loads as soon as it has
+  // an address, and what is waited for is the address itself
+  const complete = Object.getOwnPropertyDescriptor(HTMLImageElement.prototype, 'complete')
+  beforeEach(() => {
+    jest.useFakeTimers()
+    Object.defineProperty(HTMLImageElement.prototype, 'complete', { configurable: true, get: () => true })
+  })
   afterEach(() => {
-    act(() => {
-      ReactDOM.unmountComponentAtNode(root)
-    })
-    ipcRenderer.invoke.mockReset()
+    jest.useRealTimers()
+    if (complete) Object.defineProperty(HTMLImageElement.prototype, 'complete', complete)
   })
 
-  it('pending from the first render, before any effect, and swapped for the data URL', async () => {
+  it('a local picture: the export waits until the main process answers and holds the data URL', async () => {
     let answer: (v: string | null) => void = () => {}
-    ipcRenderer.invoke.mockImplementation(() => new Promise(resolve => (answer = resolve)))
-    ReactDOM.render(<InlineImage src="file:///tmp/a.png" />, root)
-    // the export's first look comes right after the render, before the effects
-    expect(root.querySelector('img')?.hasAttribute('data-src-pending')).toBe(true)
-    expect(notDrawn(root)).toEqual(['image 1'])
-    await settle()
+    const read = jest.fn(() => new Promise<string | null>(resolve => (answer = resolve)))
+    const { state } = exportOf('=picture a.png\n', read)
+    await tick(500)
+    expect(read).toHaveBeenCalledWith('/tmp/a.png')
+    expect(state.done).toBe(false)
     await act(async () => answer('data:image/png;base64,AAAA'))
-    expect(root.querySelector('img')?.getAttribute('src')).toBe('data:image/png;base64,AAAA')
-    expect(root.querySelector('img')?.hasAttribute('data-src-pending')).toBe(false)
+    await tick(100)
+    expect(state.done).toBe(true)
+    expect(state.html).toContain('src="data:image/png;base64,AAAA"')
+    expect(state.html).not.toContain('file://')
   })
 
-  it('a null answer (the file could not be read) ends the wait and keeps the file address', async () => {
-    ipcRenderer.invoke.mockResolvedValue(null)
-    ReactDOM.render(<InlineImage src="file:///tmp/missing.png" />, root)
-    await settle()
-    expect(root.querySelector('img')?.hasAttribute('data-src-pending')).toBe(false)
-    expect(root.querySelector('img')?.getAttribute('src')).toBe('file:///tmp/missing.png')
+  it('a picture that could not be read keeps its file address, and the export does not wait for it', async () => {
+    const { state } = exportOf('=picture missing.png\n', () => Promise.resolve(null))
+    await tick(100)
+    expect(state.done).toBe(true)
+    expect(state.html).toContain('src="file:///tmp/missing.png"')
   })
 
-  it('a failed answer ends the wait too', async () => {
-    ipcRenderer.invoke.mockRejectedValue(new Error('no'))
-    ReactDOM.render(<InlineImage src="file:///tmp/missing.png" />, root)
-    await settle()
-    expect(root.querySelector('img')?.hasAttribute('data-src-pending')).toBe(false)
+  it('a video keeps its file address: it is not read into the page', async () => {
+    const read = jest.fn(() => Promise.resolve('data:video/mp4;base64,AAAA'))
+    const { state } = exportOf('=picture clip.mp4\n', read)
+    await tick(100)
+    expect(state.done).toBe(true)
+    expect(read).not.toHaveBeenCalled()
+    expect(state.html).toContain('src="file:///tmp/clip.mp4"')
   })
 
-  it('a picture that is not local is never pending', () => {
-    ReactDOM.render(<InlineImage src="https://example.org/a.png" />, root)
-    expect(root.querySelector('img')?.hasAttribute('data-src-pending')).toBe(false)
+  it('each export reads its pictures anew: a picture changed on disk between two exports', async () => {
+    const first = exportOf('=picture a.png\n', () => Promise.resolve('data:image/png;base64,FIRST'))
+    await tick(100)
+    const second = exportOf('=picture a.png\n', () => Promise.resolve('data:image/png;base64,SECOND'))
+    await tick(100)
+    expect(first.state.html).toContain('FIRST')
+    expect(second.state.done).toBe(true)
+    expect(second.state.html).toContain('SECOND')
+  })
+
+  it('an export does not wait for the pictures of another export', async () => {
+    const slow = exportOf(
+      '=picture slow.png\n',
+      () => new Promise<string | null>(() => {}),
+    )
+    const quick = exportOf('=picture quick.png\n', () => Promise.resolve('data:image/png;base64,QUICK'))
+    await tick(200)
+    expect(quick.state.done).toBe(true)
+    expect(slow.state.done).toBe(false)
+  })
+
+  it('a picture inside a link is resolved too', async () => {
+    const read = jest.fn(() => Promise.resolve('data:image/png;base64,BBBB'))
+    const { state } = exportOf('=para\nL<P<a picture|a.png>|https://example.org>\n', read)
+    await tick(100)
+    expect(read).toHaveBeenCalledWith('/tmp/a.png')
+    expect(state.done).toBe(true)
+    expect(state.html).toContain('href="https://example.org"')
+    expect(state.html).toContain('src="data:image/png;base64,BBBB"')
+  })
+})
+
+describe('the export highlights a code block without a language as text', () => {
+  beforeEach(() => {
+    jest.useFakeTimers()
+    codeToThemedHtml.mockReset()
+    codeToThemedHtml.mockImplementation(() => Promise.resolve(HIGHLIGHTED))
+  })
+  afterEach(() => jest.useRealTimers())
+
+  it.each([
+    ['no :lang', '=begin code\nsay 1\n=end code\n'],
+    ['an empty :lang', '=begin code :lang<>\nsay 1\n=end code\n'],
+  ])('%s: highlighted as text, and the export does not wait for its limit', async (_name, text) => {
+    const { state } = exportOf(text)
+    await tick(200)
+    expect(state.done).toBe(true)
+    expect(codeToThemedHtml).toHaveBeenCalledWith(expect.objectContaining({ language: 'text' }))
+    expect(state.html).toContain('class="shiki"')
+  })
+
+  it('a language the block has is kept', async () => {
+    const { state } = exportOf('=begin code :lang<raku>\nsay 1\n=end code\n')
+    await tick(200)
+    expect(state.done).toBe(true)
+    expect(codeToThemedHtml).toHaveBeenCalledWith(expect.objectContaining({ language: 'raku' }))
+  })
+
+  it('a hidden code block without a language does not reach the highlighter or the page', async () => {
+    const { state } = exportOf('=alias c =code secret\n\n=begin DESCRIPTION :masked\nA<c>\n=end DESCRIPTION\n')
+    await tick(200)
+    expect(state.done).toBe(true)
+    const asked = codeToThemedHtml.mock.calls.map((c: any[]) => c[0].code).join('|')
+    expect(asked).not.toContain('secret')
+    expect(state.html).not.toContain('secret')
+  })
+
+  it('=config of code reaches a code block from an alias: its language and its caption', async () => {
+    const { state } = exportOf(
+      '=config code :lang<javascript> :caption<Inherited>\n=alias c =code say 1;\n\n=begin DESCRIPTION\nA<c>\n=end DESCRIPTION\n',
+    )
+    await tick(200)
+    expect(state.done).toBe(true)
+    expect(codeToThemedHtml).toHaveBeenCalledWith(expect.objectContaining({ language: 'javascript' }))
+    expect(state.html).toContain('Inherited')
   })
 })

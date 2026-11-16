@@ -1,18 +1,27 @@
 import * as React from 'react'
-import {
-  ConverterResult,
-  EditorSessionState,
-  HighlightedCode,
-  IPodliteEditor,
-  PodliteEditorRef,
-  SaveAssetCallback,
-} from '@podlite/editor-react'
+import { ConverterResult, EditorSessionState, HighlightedCode, SaveAssetCallback } from '@podlite/editor-react'
 import { Editor2 } from '@podlite/editor-react'
 import { podlite as podlite_core } from 'podlite'
 import Podlite, { WrapElement } from '@podlite/to-jsx'
 const { ipcRenderer } = window.require('electron')
 import { useEffect, useState } from 'react'
-import { Rules, makeInterator, Node, PodNode, getTextContentFromNode, PodliteDocument, setFn } from '@podlite/schema'
+import {
+  Rules,
+  makeInterator,
+  Node,
+  PodNode,
+  getTextContentFromNode,
+  PodliteDocument,
+  setFn,
+  makeAttrs,
+  linkTarget,
+  sameDocTarget,
+  readLinkConfig,
+  codeConfigWithDefaults,
+  isCovered,
+  maskText,
+  getSafeNodeId,
+} from '@podlite/schema'
 
 import { PODLITE_CSS } from '../utils/export-html'
 import './App.css'
@@ -24,6 +33,7 @@ import '@podlite/editor-react/lib/Editor.css'
 import * as ReactDOM from 'react-dom'
 import { htmlToPdfBuffer } from '../utils/export-pdf'
 import { waitDrawn } from '../utils/wait-drawn'
+import { ImageResolver, makeImageResolver } from '../utils/image-src'
 
 declare var vmd: any
 
@@ -38,10 +48,6 @@ const getPathToOpen = (filepath, parentDocPath) => {
   const absolutePath = path.isAbsolute(filepath) ? filepath : path.normalize(path.join(docDirPath, filepath))
   return { isRemote, path: `file://${absolutePath}` }
 }
-
-// the editor is typed as a plain function component, so ref is not part of its
-// props; this puts it back without loosening the rest
-const EditorWithRef = Editor2 as React.ComponentType<IPodliteEditor & { ref?: React.Ref<PodliteEditorRef> }>
 
 // a node may be a bare string, and not every block carries a location
 const lineOf = (node: PodNode): number | undefined =>
@@ -66,37 +72,17 @@ const wrapFunctionNoLines: WrapElement = (_node, children) => <>{children}</>
 type IncludeReader = (path: string, baseDir?: string) => string | null
 type ExpandPaths = (pattern: string, baseDir?: string) => string[]
 
-// a local picture is swapped for a data URL; until the main process answers, the picture is marked
-// pending (from the first render, which the export sees before any effect) so the export waits for it
-export const InlineImage: React.FC<{ src: string; alt?: string }> = ({ src, alt }) => {
-  const [resolvedSrc, setResolvedSrc] = useState(src)
-  const [pending, setPending] = useState(src.startsWith('file://'))
-  useEffect(() => {
-    setResolvedSrc(src)
-    if (!src.startsWith('file://')) {
-      setPending(false)
-      return
-    }
-    setPending(true)
-    let cancelled = false
-    const path = src.replace(/^file:\/\//, '')
-    ipcRenderer
-      .invoke('read-media-as-base64', path)
-      .then((dataUrl: string | null) => {
-        if (!cancelled && dataUrl) setResolvedSrc(dataUrl)
-      })
-      .catch(() => {
-        /* keep original src so the broken-image icon shows */
-      })
-      .finally(() => {
-        // a data URL, a null answer (the file could not be read) and a failure all end the wait
-        if (!cancelled) setPending(false)
-      })
-    return () => {
-      cancelled = true
-    }
-  }, [src])
-  return <img src={resolvedSrc} alt={alt} data-src-pending={pending ? '' : undefined} />
+// a local picture is read by the main process into a data URL
+const readMedia = (path: string): Promise<string | null> => ipcRenderer.invoke('read-media-as-base64', path)
+
+// a file: address without / or ~ is relative to the document; ~ is the home directory
+const absoluteFileUrl = (url: string, filePath: string): string => {
+  if (!url.startsWith('file:')) return url
+  const target = url.replace('file:', '')
+  const path = require('path')
+  if (target.startsWith('~')) return `file://${path.join(require('os').homedir(), target.slice(1))}`
+  if (target.startsWith('/')) return url
+  return `file://${path.resolve(path.dirname(filePath), target)}`
 }
 
 const MARKDOWN_EXTENSIONS = ['.md', '.markdown', '.mkdn', '.mkd', '.mdown']
@@ -114,12 +100,38 @@ export const onConvertSource = (
   skipLineNumbers: boolean = false,
   includeReader?: IncludeReader,
   expandPaths?: ExpandPaths,
+  images: ImageResolver = makeImageResolver(readMedia),
 ): ConverterResult => {
   let podlite = podlite_core({ importPlugins: true }).use({})
   const plugins = (makeComponent): Partial<Rules> => {
     const mkComponent = (src, attr?: {}) => () => (node, ctx, interator) => {
       // check if node.content defined
       return makeComponent(src, node, 'content' in node ? interator(node.content, { ...ctx }) : [], { ...attr })
+    }
+    // A code block without a language is highlighted as text, as before the shared highlighter,
+    // which leaves such a block plain. The language goes first among the block's own settings:
+    // the first value wins, so an empty :lang is replaced too. The real context goes to the
+    // highlighter: it carries what is hidden and what =config sets.
+    const codeBlock = (node, ctx, interator) => {
+      const shown = makeAttrs(node, ctx).getFirstValue('lang')
+        ? node
+        : {
+            ...node,
+            config: [
+              { name: 'lang', type: 'string', value: 'text' },
+              ...(Array.isArray(node.config) ? node.config : []),
+            ],
+          }
+      return makeComponent(
+        ({ key, children }) => (
+          <HighlightedCode node={shown} keyProp={key} ctx={ctx}>
+            {children}
+          </HighlightedCode>
+        ),
+        node,
+        'content' in node ? interator(node.content, { ...ctx }) : [],
+        {},
+      )
     }
     return {
       useReact: setFn(node => {
@@ -130,40 +142,44 @@ export const onConvertSource = (
           </div>
         ))
       }),
-      'L<>': setFn((node, ctx) => {
-        let { meta } = node
-        if (meta === null) {
-          meta = getTextContentFromNode(node)
+      // the link rule of to-jsx 0.0.89 (it is not exported), with one addition: a relative file:
+      // address becomes absolute. It is a rule and not a pass over the tree, because the links of
+      // included documents and of aliases appear only while the document renders
+      'L<>': () => (node, ctx, interator) => {
+        const inner = 'content' in node ? interator(node.content, { ...ctx, insideLink: true }) : []
+        // HTML has no link within a link: a link inside the text of another gives its text
+        if (ctx?.insideLink) {
+          return makeComponent(
+            ({ children, key }) => <React.Fragment key={key}>{children}</React.Fragment>,
+            node,
+            inner,
+            {},
+            ctx,
+          )
         }
-        const text_content = getTextContentFromNode(node)
-        let processedUrl = meta
-        if (processedUrl?.startsWith('file:')) {
-          const filePathOpen = processedUrl.replace('file:', '')
-
-          // Filenames that don't begin with / or ~ are relative to current document's location
-          if (!filePathOpen?.startsWith('/') && !filePathOpen?.startsWith('~')) {
-            // Get directory from global filepath variable
-            const path = require('path')
-            const currentDocDir = path.dirname(filePath)
-            // Convert relative path to absolute
-            const absolutePath = path.resolve(currentDocDir, filePathOpen)
-            processedUrl = `file://${absolutePath}`
-          }
-
-          // Otherwise, if the path starts with ~, replace it with the user's home directory
-          else if (filePathOpen?.startsWith('~')) {
-            const homeDir = require('os').homedir()
-            const path = require('path')
-            const absolutePath = path.join(homeDir, filePathOpen.slice(1))
-            processedUrl = `file://${absolutePath}`
-          }
-        }
-        return mkComponent(({ children, key }) => (
-          <a href={processedUrl} key={key}>
-            {children}
-          </a>
-        ))
-      }),
+        const target = linkTarget(node)
+        const address = target === undefined ? undefined : sameDocTarget(target, ctx, ctx?.__anchors, node)
+        const href = address === undefined ? undefined : absoluteFileUrl(String(address), filePath)
+        // a title or a file name written on a link inside hidden content is hidden with it
+        const conceal = (text: string) => (isCovered(node, ctx) ? maskText(text) : text)
+        const { newContext, title, lang, download } = readLinkConfig(codeConfigWithDefaults(node, ctx))
+        const linkProps: { [key: string]: any } = {}
+        if (newContext) linkProps.target = '_blank'
+        if (title !== undefined) linkProps.title = conceal(title)
+        if (lang !== undefined) linkProps.hrefLang = lang
+        if (download !== undefined) linkProps.download = typeof download === 'string' ? conceal(download) : download
+        return makeComponent(
+          ({ children, key }) => (
+            <a href={href} key={key} {...linkProps}>
+              {children}
+            </a>
+          ),
+          node,
+          inner,
+          { id: getSafeNodeId(node, ctx) },
+          ctx,
+        )
+      },
       React: () => (node, ctx, interator) => {
         const text = getTextContentFromNode(node)
         let podlite = podlite_core({ importPlugins: true }).use({})
@@ -186,31 +202,8 @@ export const onConvertSource = (
           childrens,
         )
       },
-      ':code': mkComponent(({ children, key, ...node }, ctx) => (
-        <HighlightedCode node={node} keyProp={key} ctx={ctx}>
-          {children}
-        </HighlightedCode>
-      )),
-      code: mkComponent(({ children, key, ...node }, ctx) => (
-        <HighlightedCode node={node} keyProp={key} ctx={ctx}>
-          {children}
-        </HighlightedCode>
-      )),
-      ':image': setFn(node => {
-        if (node.src.match(/(mp4|mov)$/)) {
-          return mkComponent(() => (
-            <div className="video shadow">
-              {' '}
-              <video controls>
-                {' '}
-                <source src={node.src} type="video/mp4" />{' '}
-              </video>
-            </div>
-          ))
-        } else {
-          return mkComponent(({ key }) => <InlineImage key={key} src={node.src} alt={node.alt} />)
-        }
-      }),
+      ':code': () => (node, ctx, interator) => codeBlock(node, ctx, interator),
+      code: () => (node, ctx, interator) => codeBlock(node, ctx, interator),
     }
   }
   let tree = isMarkdownPath(filePath) ? podlite.parse(text, { mode: 'md' }) : podlite.parse(text)
@@ -237,6 +230,8 @@ export const onConvertSource = (
         includeReader={includeReader}
         includeBaseDir={filePath ? require('path').dirname(filePath) : undefined}
         expandPaths={expandPaths}
+        imageSrc={images.imageSrc}
+        imageBaseDir={filePath ? require('path').dirname(filePath) : undefined}
       />
     ),
     errors: asAst.errors,
@@ -260,20 +255,28 @@ const preparePDF = async (text: string, filePath: string) => {
 export const prepareHTML = (
   text: string,
   filePath: string,
-  { wait = waitDrawn }: { wait?: (root: HTMLElement) => Promise<string[]> } = {},
+  {
+    wait = waitDrawn,
+    read = readMedia,
+  }: {
+    wait?: (root: HTMLElement, options: { pending: () => number }) => Promise<string[]>
+    read?: (path: string) => Promise<string | null>
+  } = {},
 ): Promise<string> => {
+  // this export's own pictures: it waits only for what it asked for
+  const images = makeImageResolver(read)
   return new Promise(resolve => {
     var newDiv = document.createElement('div')
     newDiv.hidden = true
     document.body.appendChild(newDiv)
     ReactDOM.render(
       <React.StrictMode>
-        <div>{onConvertSource(text, filePath, true).result}</div>
+        <div>{onConvertSource(text, filePath, true, undefined, undefined, images).result}</div>
       </React.StrictMode>,
       newDiv,
       async () => {
         // formulas, diagrams, highlighted code and pictures are drawn after this callback
-        const left = await wait(newDiv)
+        const left = await wait(newDiv, { pending: images.pending })
         if (left.length > 0) console.warn(`export: not drawn: ${left.join(', ')}`)
         const rendered = newDiv.innerHTML
         document.body.removeChild(newDiv)
@@ -725,8 +728,11 @@ const App = () => {
     }
   }, [])
 
+  // one resolver per document: the pictures keep their resolver between edits, so they are not read
+  // again and do not blink on every key
+  const previewImages = React.useMemo(() => makeImageResolver(readMedia), [filePath])
   const onConvertSourceComponent = (text: string) => {
-    return onConvertSource(text, filePath, false, includeReader, expandPaths)
+    return onConvertSource(text, filePath, false, includeReader, expandPaths, previewImages)
   }
 
   const saveAsset: SaveAssetCallback = React.useCallback(async (file, source) => {
@@ -800,7 +806,7 @@ const App = () => {
   }, [])
 
   return (
-    <EditorWithRef
+    <Editor2
       ref={editorComponentRef}
       language={fileType}
       onChange={(content: string) => {

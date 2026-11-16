@@ -17,6 +17,8 @@ module.exports = {
     '^@marijn/find-cluster-break$': '<rootDir>/node_modules/@marijn/find-cluster-break/dist/index.cjs',
     // mermaid 11 has no main field and jest 26 does not read its exports map; the preview tests draw no diagrams
     '^mermaid$': '<rootDir>/t/mermaidMock.js',
+    // marked 16 names its esm build as main and has no commonjs one; its umd build is what jest 26 can load
+    '^marked$': '<rootDir>/node_modules/marked/lib/marked.umd.js',
   },
   // every dependency ships commonjs, so none of them goes through the transform;
   // running them through it made the compiler read library code it cannot parse
