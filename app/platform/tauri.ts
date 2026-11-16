@@ -17,8 +17,10 @@ export type TauriStart = { homeDir: string; cwd: string; pathKind: 'posix' | 'wi
 const notYet = (what: string) => `${what}: not in the Tauri shell yet`
 
 export const createTauriPlatform = (api: TauriApi, start: TauriStart): Platform => {
-  // one subscription per listener; off may come before listen has answered
-  const subscriptions = new Map<ShellListener<any>, { unlisten?: () => void; dropped: boolean }>()
+  // one subscription per channel and listener (a listener may hear several channels); off may come before listen
+  // has answered
+  type Entry = { unlisten?: () => void; dropped: boolean }
+  const subscriptions = new Map<string, Map<ShellListener<any>, Entry>>()
   const quiet = (what: string) => () => console.warn(notYet(what))
   const refuse = (what: string) => (): never => {
     throw new Error(notYet(what))
@@ -26,8 +28,9 @@ export const createTauriPlatform = (api: TauriApi, start: TauriStart): Platform 
   return {
     pathKind: start.pathKind,
     on<T>(channel: string, listener: ShellListener<T>) {
-      const entry: { unlisten?: () => void; dropped: boolean } = { dropped: false }
-      subscriptions.set(listener, entry)
+      const entry: Entry = { dropped: false }
+      if (!subscriptions.has(channel)) subscriptions.set(channel, new Map())
+      subscriptions.get(channel)!.set(listener, entry)
       // the interface reads the first argument as an event object and the second as the payload
       api
         .listen<T>(channel, event => listener({}, event.payload))
@@ -37,10 +40,10 @@ export const createTauriPlatform = (api: TauriApi, start: TauriStart): Platform 
         })
         .catch(() => console.warn(notYet(`listen to ${channel}`)))
     },
-    off: (_channel, listener) => {
-      const entry = subscriptions.get(listener)
+    off: (channel, listener) => {
+      const entry = subscriptions.get(channel)?.get(listener)
       if (!entry) return
-      subscriptions.delete(listener)
+      subscriptions.get(channel)!.delete(listener)
       entry.dropped = true
       entry.unlisten?.()
     },

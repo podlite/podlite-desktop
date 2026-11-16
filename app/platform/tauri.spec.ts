@@ -86,6 +86,20 @@ describe('the Tauri platform layer', () => {
     expect(listener).toHaveBeenCalledTimes(1)
   })
 
+  it('one listener on two channels: off of one leaves the other', async () => {
+    const t = fakeTauri()
+    const platform = createTauriPlatform(t.api, start)
+    const listener = vi.fn()
+    platform.on('first', listener)
+    platform.on('second', listener)
+    await t.answerListens()
+    platform.off('first', listener)
+    expect(t.unlistened).toEqual(['first'])
+    t.handlers.get('second')!({ payload: 2 })
+    t.handlers.get('first')!({ payload: 1 })
+    expect(listener.mock.calls.map(c => c[1])).toEqual([2])
+  })
+
   // what each call does while the shell cannot do it yet
   it.each([
     ['readTextFile', 'throws', (p: any) => p.readTextFile('/a')],

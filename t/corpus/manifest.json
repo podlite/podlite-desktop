@@ -72,7 +72,7 @@
     "export": [
       {
         "absent": "Text that comes from the included document.",
-        "known": "the export does not expand includes yet (D-99)"
+        "known": "the export does not expand includes yet"
       }
     ]
   },
