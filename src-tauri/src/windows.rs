@@ -216,6 +216,7 @@ impl Shell {
         let full_screen = window.is_fullscreen().unwrap_or(false);
         let minimized = window.is_minimized().unwrap_or(false);
         let bounds = if maximized || full_screen || minimized { None } else { logical_bounds(window) };
+        log(format!("place of {}: {bounds:?} maximized {maximized} full screen {full_screen}", window.label()));
         if let Some(w) = self.windows.lock().unwrap().get_mut(window.label()) {
             w.geometry.maximized = maximized;
             w.geometry.full_screen = full_screen;
