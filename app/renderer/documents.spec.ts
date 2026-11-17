@@ -189,6 +189,32 @@ describe('the include store: waiting and answers', () => {
     expect(shell.listDir).toHaveBeenCalledTimes(1)
   })
 
+  it('a shell call that throws instead of rejecting ends the request as a failed read', async () => {
+    const store = makeIncludeStore(
+      posix,
+      {
+        readTextFile: () => {
+          throw new Error('no shell')
+        },
+        listDir: () => {
+          throw new Error('no shell')
+        },
+        watchIncludes: () => Promise.resolve(),
+        on: () => {},
+        off: () => {},
+      },
+      () => {},
+    )
+    store.connect()
+    store.useDocument('/notes/main.podlite')
+    store.read('/notes/inc.podlite')
+    store.expand('inc/*.podlite', '/notes')
+    await settle()
+    expect(store.read('/notes/inc.podlite')).toBeNull()
+    expect(store.expand('inc/*.podlite', '/notes')).toEqual([])
+    expect(store.pending()).toBe(0)
+  })
+
   it('a folder that cannot be listed gives an empty list for its pattern', async () => {
     const { store, lists } = await openStore()
     store.expand('gone/*.podlite', '/notes')
