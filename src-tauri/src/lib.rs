@@ -81,7 +81,10 @@ fn is_own_page(url: &Url, dev_url: Option<&Url>) -> bool {
 }
 
 // The window leaves its page for nothing: another address opens outside, once, and the window stays. The
-// interface takes clicks on links before this; this guard is for whatever it does not see.
+// interface takes clicks on links before this; this guard is for whatever it does not see. Measured on macOS:
+// WebKit does not bring a file: navigation from the app's page here at all (the window just stays, so a file link
+// opens only through the interface), and a link with target=_blank comes to on_navigation before any new-window
+// request; on_new_window is for the systems that ask for a new window first.
 fn build_main_window(app: &AppHandle) -> tauri::Result<WebviewWindow> {
     let dev_url = if tauri::is_dev() { app.config().build.dev_url.clone() } else { None };
     let builder = WebviewWindowBuilder::new(app, "main", WebviewUrl::default()).title("podlite").inner_size(1100.0, 800.0);
