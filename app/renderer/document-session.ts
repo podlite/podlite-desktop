@@ -1,4 +1,4 @@
-import { DiskChange, Platform, SaveResult } from '../platform/types'
+import { DiskChange, Opened, Platform, SaveResult } from '../platform/types'
 
 // What the session needs of the window: its text, how far it has been edited, and the ways to change them
 export type SessionEditor = {
@@ -35,6 +35,8 @@ export const makeDocumentSession = (
   let version = 0
   let taking = false
   let held: DiskChange | undefined
+  // a change of the old document seen while a new one is being taken: dropped if the taking goes through
+  let heldOld: DiskChange | undefined
   let queue: Promise<unknown> = Promise.resolve()
   const inTurn = <T>(work: () => Promise<T>): Promise<T> => {
     const run = queue.then(work)
@@ -84,21 +86,30 @@ export const makeDocumentSession = (
       return inTurn(async () => {
         taking = true
         held = held && held.generation > generation ? held : undefined
+        heldOld = undefined
+        let opened: Opened
         try {
-          const opened = await shell.documentOpened(offerId)
-          if (opened.watching === false) console.warn('the document is not watched: outside changes will not be seen')
-          putIn()
+          opened = await shell.documentOpened(offerId)
+        } catch (error) {
+          // the window stays with the old document, and a change of it seen meanwhile is taken now
           taking = false
-          known(opened.generation, opened.version)
-          if (opened.changed) await session.diskChanged(opened.changed)
-        } finally {
-          taking = false
+          const old = heldOld
+          heldOld = undefined
+          if (old) await session.diskChanged(old)
+          throw error
         }
+        heldOld = undefined
+        if (opened.watching === false) console.warn('the document is not watched: outside changes will not be seen')
+        putIn()
+        taking = false
+        known(opened.generation, opened.version)
+        if (opened.changed) await session.diskChanged(opened.changed)
       })
     },
     async diskChanged(change: DiskChange) {
       if (taking) {
         if (change.generation > generation) hold(change)
+        else if (change.generation === generation) heldOld = change
         return
       }
       if (change.generation < generation) return

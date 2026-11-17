@@ -246,6 +246,17 @@ describe('taking a document', () => {
     expect(s.state.applied).toEqual(['still the old document'])
   })
 
+  it('a change of the old document seen while a taking fails is taken once the taking has failed', async () => {
+    const s = await opened()
+    const taking = s.session.take(9, () => {})
+    await settle()
+    await s.session.diskChanged(change('old document changed meanwhile', 1))
+    expect(s.state.applied).toEqual([])
+    s.takes[1].reject(new Error('no such offer'))
+    await expect(taking).rejects.toThrow('no such offer')
+    expect(s.state.applied).toEqual(['old document changed meanwhile'])
+  })
+
   it('a change of the old document that arrives while the new one is taken is dropped', async () => {
     const s = await opened()
     const taking = s.session.take(2, () => {})
