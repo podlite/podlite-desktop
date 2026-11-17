@@ -337,8 +337,21 @@ fn place(window: &WebviewWindow, geometry: &Geometry) {
 // for the window to take it. A file that is gone leaves the window empty without a word; another refusal is said in
 // the window.
 pub fn open_window(app: &AppHandle, entry: Option<&WindowEntry>, file: Option<&Path>) -> tauri::Result<String> {
+    let label = app.state::<Arc<Shell>>().registry.lock().unwrap().new_label();
+    make_window(app, label, entry, file)
+}
+
+// makes the window under a label the registry gave; no window is made once the app quits
+fn make_window(
+    app: &AppHandle,
+    label: String,
+    entry: Option<&WindowEntry>,
+    file: Option<&Path>,
+) -> tauri::Result<String> {
     let shell = app.state::<Arc<Shell>>();
-    let label = shell.registry.lock().unwrap().new_label();
+    if shell.registry.lock().unwrap().quitting() {
+        return Ok(label);
+    }
     let to = label.clone();
     let handle = app.clone();
     let docs = Arc::new(doc::Documents::new(move |change| {
@@ -396,11 +409,9 @@ pub fn open_window(app: &AppHandle, entry: Option<&WindowEntry>, file: Option<&P
 // empty asking window takes it; otherwise a new window does. A file a closed window still saves into waits.
 pub fn open_file(app: &AppHandle, from: Option<&str>, path: &Path) {
     let shell = app.state::<Arc<Shell>>();
-    if shell.registry.lock().unwrap().quitting() {
-        return;
-    }
     let target = save::save_target(path).unwrap_or_else(|_| path.to_path_buf());
-    let to = shell.registry.lock().unwrap().open_to(&target, from);
+    // decided and claimed in one step (see Registry::route): a new window has its label already, and no Tauri window
+    let Some(to) = shell.registry.lock().unwrap().route(&target, from) else { return };
     match to {
         OpenTo::Show(label) => {
             if let Some(window) = app.get_webview_window(&label) {
@@ -409,11 +420,18 @@ pub fn open_file(app: &AppHandle, from: Option<&str>, path: &Path) {
             }
         }
         OpenTo::AfterSave => shell.registry.lock().unwrap().open_after_save(&target),
+        OpenTo::Into(label) if app.get_webview_window(&label).is_none() => {
+            if let Err(e) = make_window(app, label.clone(), None, Some(path)) {
+                log(format!("no window for {}: {e}", path.display()));
+                shell.registry.lock().unwrap().release(&target, &label);
+            }
+        }
         OpenTo::Into(label) => match shell.offer(&label, path, None) {
             Ok(payload) => {
                 let _ = app.emit_to(label.as_str(), "file", payload);
             }
             Err(e) => {
+                shell.registry.lock().unwrap().release(&target, &label);
                 if let Some(window) = app.get_webview_window(&label) {
                     crate::tell_error(
                         &window,
@@ -423,11 +441,7 @@ pub fn open_file(app: &AppHandle, from: Option<&str>, path: &Path) {
                 }
             }
         },
-        OpenTo::NewWindow => {
-            if let Err(e) = open_window(app, None, Some(path)) {
-                log(format!("no window for {}: {e}", path.display()));
-            }
-        }
+        OpenTo::NewWindow => {}
     }
 }
 
