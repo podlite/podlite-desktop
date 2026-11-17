@@ -35,6 +35,9 @@ fn media_type(path: &str) -> &'static str {
         "gif" => "image/gif",
         "webp" => "image/webp",
         "svg" => "image/svg+xml",
+        "bmp" => "image/bmp",
+        "ico" => "image/x-icon",
+        "avif" => "image/avif",
         "mp4" => "video/mp4",
         "mov" => "video/quicktime",
         _ => "application/octet-stream",
@@ -104,6 +107,10 @@ mod tests {
     fn a_picture_becomes_a_data_url_of_its_type() {
         assert_eq!(data_url("/a/dot.PNG", &[1, 2, 3]), "data:image/png;base64,AQID");
         assert_eq!(media_type("/a/clip.mov"), "video/quicktime");
+        // the types the Electron shell knew stay known
+        assert_eq!(media_type("/a/b.bmp"), "image/bmp");
+        assert_eq!(media_type("/a/b.ico"), "image/x-icon");
+        assert_eq!(media_type("/a/b.avif"), "image/avif");
         assert_eq!(media_type("/a/no-extension"), "application/octet-stream");
     }
 

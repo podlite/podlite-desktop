@@ -100,6 +100,22 @@ describe('the Tauri platform layer', () => {
     expect(listener.mock.calls.map(c => c[1])).toEqual([2])
   })
 
+  it('the same listener added twice on one channel takes two offs, as with an event emitter', async () => {
+    const t = fakeTauri()
+    const platform = createTauriPlatform(t.api, start)
+    const listener = vi.fn()
+    platform.on('same', listener)
+    platform.on('same', listener)
+    await t.answerListens()
+    platform.off('same', listener)
+    t.handlers.get('same')!({ payload: 'once' })
+    expect(listener).toHaveBeenCalledTimes(1)
+    platform.off('same', listener)
+    t.handlers.get('same')!({ payload: 'never' })
+    expect(listener).toHaveBeenCalledTimes(1)
+    expect(t.unlistened).toEqual(['same', 'same'])
+  })
+
   // what each call does while the shell cannot do it yet
   it.each([
     ['readTextFile', 'throws', (p: any) => p.readTextFile('/a')],

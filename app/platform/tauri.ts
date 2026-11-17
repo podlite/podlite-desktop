@@ -19,8 +19,9 @@ const notYet = (what: string) => `${what}: not in the Tauri shell yet`
 export const createTauriPlatform = (api: TauriApi, start: TauriStart): Platform => {
   // one subscription per channel and listener (a listener may hear several channels); off may come before listen
   // has answered
+  // as with an event emitter, the same listener added twice is two subscriptions, and each off removes one
   type Entry = { unlisten?: () => void; dropped: boolean }
-  const subscriptions = new Map<string, Map<ShellListener<any>, Entry>>()
+  const subscriptions = new Map<string, Map<ShellListener<any>, Entry[]>>()
   const quiet = (what: string) => () => console.warn(notYet(what))
   const refuse = (what: string) => (): never => {
     throw new Error(notYet(what))
@@ -30,7 +31,8 @@ export const createTauriPlatform = (api: TauriApi, start: TauriStart): Platform 
     on<T>(channel: string, listener: ShellListener<T>) {
       const entry: Entry = { dropped: false }
       if (!subscriptions.has(channel)) subscriptions.set(channel, new Map())
-      subscriptions.get(channel)!.set(listener, entry)
+      const byListener = subscriptions.get(channel)!
+      byListener.set(listener, [...(byListener.get(listener) || []), entry])
       // the interface reads the first argument as an event object and the second as the payload
       api
         .listen<T>(channel, event => listener({}, event.payload))
@@ -41,9 +43,10 @@ export const createTauriPlatform = (api: TauriApi, start: TauriStart): Platform 
         .catch(() => console.warn(notYet(`listen to ${channel}`)))
     },
     off: (channel, listener) => {
-      const entry = subscriptions.get(channel)?.get(listener)
-      if (!entry) return
-      subscriptions.get(channel)!.delete(listener)
+      const entries = subscriptions.get(channel)?.get(listener)
+      if (!entries || entries.length === 0) return
+      const entry = entries.pop()!
+      if (entries.length === 0) subscriptions.get(channel)!.delete(listener)
       entry.dropped = true
       entry.unlisten?.()
     },
