@@ -136,6 +136,7 @@ impl Documents {
         let mut current = self.current.lock().unwrap();
         current.generation += 1;
         current.version = 0;
+        current.untold = false;
         current.path = Some(offer.path);
         current.bytes = offer.bytes;
         self.rewatch(&mut current);
@@ -447,6 +448,20 @@ mod tests {
         docs.told(vec![path_string(&path)]);
         docs.told(vec![path_string(&path)]);
         assert_eq!(*delivered.lock().unwrap(), vec!["from outside".to_string()]);
+    }
+
+    #[test]
+    fn a_document_taken_after_an_untold_change_starts_clean() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = fs::canonicalize(dir.path()).unwrap().join("a.podlite");
+        fs::write(&path, "first").unwrap();
+        let docs = Documents::new(|_| false);
+        opened(&docs, &path);
+        fs::write(&path, "from outside").unwrap();
+        docs.told(vec![path_string(&path)]);
+        let (id, _) = docs.offer(&path).unwrap();
+        let (_, _, change) = docs.accept(id).unwrap();
+        assert_eq!(change, None, "the offered bytes are the disk's");
     }
 
     #[test]
