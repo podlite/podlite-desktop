@@ -527,9 +527,9 @@ pub fn run() {
             let handle = app.handle().clone();
             // a change of the open document on disk goes to the window with its generation
             app.manage(doc::Documents::new(move |change| {
-                if let Some(window) = handle.get_webview_window("main") {
-                    let _ = window.emit("file-changed-on-disk", Changed::from(change));
-                }
+                handle
+                    .get_webview_window("main")
+                    .is_some_and(|window| window.emit("file-changed-on-disk", Changed::from(change)).is_ok())
             }));
             let args: Vec<String> = std::env::args().collect();
             let cwd = std::env::current_dir().unwrap_or_default();
@@ -642,7 +642,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("notes.md");
         std::fs::write(&path, "# notes").unwrap();
-        let docs = doc::Documents::new(|_| {});
+        let docs = doc::Documents::new(|_| true);
         let file = read_document(&docs, &path).unwrap();
         assert_eq!(file.content, "# notes");
         assert_eq!(file.file_path, path.to_string_lossy());

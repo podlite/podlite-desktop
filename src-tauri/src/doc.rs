@@ -20,6 +20,8 @@ struct Current {
     watcher: Option<RecommendedWatcher>,
     // whether the folder of the document is watched; a watcher that cannot start leaves the window to say so
     watching: bool,
+    // the bytes remembered last were not delivered to the window: the next comparison tells them again
+    untold: bool,
 }
 
 // a file read for the window and not yet taken: the window takes exactly these bytes, not what the disk holds later
@@ -36,7 +38,8 @@ pub struct Change {
     pub version: u64,
 }
 
-pub type TellChange = Arc<dyn Fn(Change) + Send + Sync>;
+// tells the window; false when the change did not reach it
+pub type TellChange = Arc<dyn Fn(Change) -> bool + Send + Sync>;
 
 const KEPT_OFFERS: usize = 4;
 
@@ -74,11 +77,12 @@ fn compare(current: &mut Current) -> Option<Change> {
         log_decision(&path, current.generation, "unreadable");
         return None;
     };
-    if bytes == current.bytes && !cfg!(feature = "red-selfwrite") {
+    if bytes == current.bytes && !current.untold && !cfg!(feature = "red-selfwrite") {
         log_decision(&path, current.generation, "equal, suppressed");
         return None;
     }
     current.bytes = bytes;
+    current.untold = false;
     current.version += 1;
     log_decision(&path, current.generation, "differs, sent");
     Some(Change {
@@ -90,7 +94,7 @@ fn compare(current: &mut Current) -> Option<Change> {
 }
 
 impl Documents {
-    pub fn new(tell: impl Fn(Change) + Send + Sync + 'static) -> Self {
+    pub fn new(tell: impl Fn(Change) -> bool + Send + Sync + 'static) -> Self {
         Documents {
             current: Arc::new(Mutex::new(Current::default())),
             offers: Mutex::new(HashMap::new()),
@@ -165,6 +169,7 @@ impl Documents {
             self.rewatch(&mut current);
         }
         current.bytes = content.as_bytes().to_vec();
+        current.untold = false;
         current.version += 1;
         Ok(Some((written, current.generation, current.version)))
     }
@@ -180,7 +185,13 @@ impl Documents {
             compare(&mut current)
         };
         if let Some(change) = change {
-            tell(change);
+            let version = change.version;
+            if !tell(change) {
+                let mut current = current.lock().unwrap();
+                if current.version == version {
+                    current.untold = true;
+                }
+            }
         }
     }
 
@@ -223,7 +234,13 @@ mod tests {
     fn documents() -> (Documents, Arc<Mutex<Vec<Change>>>) {
         let told = Arc::new(Mutex::new(Vec::new()));
         let sink = Arc::clone(&told);
-        (Documents::new(move |c| sink.lock().unwrap().push(c)), told)
+        (
+            Documents::new(move |c| {
+                sink.lock().unwrap().push(c);
+                true
+            }),
+            told,
+        )
     }
 
     fn opened(docs: &Documents, path: &Path) -> u64 {
@@ -405,6 +422,31 @@ mod tests {
         assert_eq!(docs.offers.lock().unwrap().len(), KEPT_OFFERS);
         assert!(docs.accept(ids[0]).is_err(), "the oldest offer is gone");
         assert!(docs.accept(ids[5]).is_ok());
+    }
+
+    #[test]
+    fn a_change_that_did_not_reach_the_window_is_told_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = fs::canonicalize(dir.path()).unwrap().join("a.podlite");
+        fs::write(&path, "first").unwrap();
+        let delivered = Arc::new(Mutex::new(Vec::new()));
+        let sink = Arc::clone(&delivered);
+        let first_fails = Arc::new(Mutex::new(true));
+        let docs = Documents::new(move |c| {
+            let mut fail = first_fails.lock().unwrap();
+            if *fail {
+                *fail = false;
+                return false;
+            }
+            sink.lock().unwrap().push(c.content);
+            true
+        });
+        opened(&docs, &path);
+        fs::write(&path, "from outside").unwrap();
+        docs.told(vec![path_string(&path)]);
+        docs.told(vec![path_string(&path)]);
+        docs.told(vec![path_string(&path)]);
+        assert_eq!(*delivered.lock().unwrap(), vec!["from outside".to_string()]);
     }
 
     #[test]
