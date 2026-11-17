@@ -65,6 +65,7 @@ export const makeDocumentSession = (
       .saveFile({ content: editor.text(), filePath: editor.filePath(), saveAs, generation })
       .catch(error => ({ status: 'failed' as const, message: String(error) }))
     if (result.status === 'saved') {
+      if (result.watching === false) console.warn(`${result.filePath} is not watched: outside changes will not be seen`)
       editor.saved(result.filePath, editor.revision() === sentRevision)
       known(result.generation, result.version)
     }
@@ -85,6 +86,7 @@ export const makeDocumentSession = (
         putIn()
         try {
           const opened = await shell.documentOpened(offerId)
+          if (opened.watching === false) console.warn('the document is not watched: outside changes will not be seen')
           taking = false
           known(opened.generation, opened.version)
           if (opened.changed) await session.diskChanged(opened.changed)

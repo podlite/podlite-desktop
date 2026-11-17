@@ -267,6 +267,29 @@ describe('taking a document', () => {
   })
 })
 
+describe('a document the shell cannot watch', () => {
+  it('is said in the log, when taken and when saved', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      const w = window()
+      const h = heldShell()
+      const session = makeDocumentSession(h.shell, w.editor)
+      const taking = session.take(1, () => {})
+      await settle()
+      h.takes[0].resolve({ generation: 1, version: 0, watching: false })
+      await taking
+      expect(warn).toHaveBeenCalledTimes(1)
+      const saving = session.save(true)
+      await settle()
+      h.saves[0].resolve({ status: 'saved', filePath: '/n/b.podlite', generation: 2, version: 1, watching: false })
+      await saving
+      expect(warn).toHaveBeenCalledTimes(2)
+    } finally {
+      warn.mockRestore()
+    }
+  })
+})
+
 describe('a change on disk', () => {
   it('without unsaved text goes in at once; a change of an older document is dropped', async () => {
     const s = await opened()
