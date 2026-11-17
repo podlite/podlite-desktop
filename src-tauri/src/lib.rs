@@ -71,12 +71,13 @@ fn open_url(app: AppHandle, url: String) -> Result<(), String> {
 }
 
 // The page of the app itself, which the window may load: the bundled page (tauri://localhost on macOS and
-// Linux, http(s)://tauri.localhost on Windows) or, in a dev build, the dev server. A jump within it stays.
+// Linux, http(s)://tauri.localhost on Windows) or, in a dev build, the dev server; a jump within it stays. The
+// app is one page: another path of the same origin would replace the editor, so it is not the app's page.
 fn is_own_page(url: &Url, dev_url: Option<&Url>) -> bool {
-    if url.scheme() == "tauri" || url.host_str() == Some("tauri.localhost") {
-        return true;
-    }
-    dev_url.is_some_and(|dev| url.origin() == dev.origin())
+    let bundled = (url.scheme() == "tauri" && url.host_str() == Some("localhost"))
+        || (matches!(url.scheme(), "http" | "https") && url.host_str() == Some("tauri.localhost"));
+    let dev = dev_url.is_some_and(|dev| url.origin() == dev.origin());
+    (bundled || dev) && matches!(url.path(), "" | "/" | "/index.html") && url.query().is_none()
 }
 
 // The window leaves its page for nothing: another address opens outside, once, and the window stays. The
@@ -419,6 +420,13 @@ mod tests {
         assert!(!own("http://localhost:8080/", Some(&dev)));
         assert!(!own("https://podlite.org/", Some(&dev)));
         assert!(!own("file:///etc/hosts", None));
+        // the same origin with another page, or another host of the app's scheme, is not the app's page
+        assert!(!own("tauri://elsewhere/index.html", None));
+        assert!(!own("tauri://localhost/other.html", None));
+        assert!(!own("https://tauri.localhost/not-the-app.html", None));
+        assert!(!own("http://localhost:1420/other-route", Some(&dev)));
+        assert!(!own("tauri://localhost/index.html?x=1", None));
+        assert!(own("tauri://localhost", None));
     }
 
     #[test]
