@@ -7,6 +7,7 @@ import { act } from 'react-dom/test-utils'
 import { setPlatform } from '../platform'
 import { fakePlatform } from '../../../t/fake-platform'
 import { Platform, ShellListener } from '../../platform/types'
+import { EditorView } from '@codemirror/view'
 
 // jsdom measures nothing; the editor only asks to be told of size changes
 ;(globalThis as any).ResizeObserver ??= class {
@@ -50,12 +51,25 @@ const mountWindow = async (overrides: Partial<Platform> = {}) => {
     ReactDOM.unmountComponentAtNode(root)
     root.remove()
   }
-  return { platform, reads, send, preview, unmount }
+  // the editor's own document, as CodeMirror holds it
+  const view = () => EditorView.findFromDOM(root.querySelector('.cm-editor') as HTMLElement)!
+  const editorText = () => view().state.doc.toString()
+  // a key typed by the user: a change of the editor's document, as typing makes it
+  const type = async (more: string) => {
+    await act(async () => {
+      view().dispatch({ changes: { from: view().state.doc.length, insert: more }, userEvent: 'input.type' })
+    })
+    await settle()
+  }
+  return { platform, reads, send, preview, unmount, editorText, type }
 }
 
-// lets the promises and the React work they start run; counts rounds, not time
+// lets the promises and the React work they start run, and the editor's next frame, in which it reports a change;
+// counts rounds and frames, not time
 const settle = () =>
   act(async () => {
+    for (let round = 0; round < 20; round++) await Promise.resolve()
+    await new Promise(resolve => requestAnimationFrame(() => resolve(undefined)))
     for (let round = 0; round < 20; round++) await Promise.resolve()
   })
 
@@ -137,6 +151,117 @@ describe('the window export', () => {
     } finally {
       w.unmount()
       error.mockRestore()
+    }
+  })
+})
+
+describe('the window document: saving and taking files', () => {
+  const offer = (content: string, filePath: string, offerId: number) => ({
+    content,
+    filePath,
+    fileType: 'podlite',
+    offerId,
+  })
+
+  it('a CRLF file saved as another without an edit keeps its line endings', async () => {
+    const saveFile = vi.fn(() => Promise.resolve({ status: 'canceled' as const }))
+    const w = await mountWindow({ saveFile })
+    try {
+      await w.send('file', offer('a\r\nb\r\n', '/n/crlf.podlite', 1))
+      await settle()
+      await w.send('menu-file-save-as', {})
+      await settle()
+      expect(saveFile).toHaveBeenCalledWith(expect.objectContaining({ content: 'a\r\nb\r\n', saveAs: true }))
+    } finally {
+      w.unmount()
+    }
+  })
+
+  it('Reload puts the disk text in the editor even when it equals the text React holds', async () => {
+    const answers = [1, 0]
+    const showMessageBox = vi.fn(() => Promise.resolve({ response: answers.shift()! }))
+    const w = await mountWindow({
+      showMessageBox,
+      documentOpened: vi.fn(() => Promise.resolve({ generation: 1, version: 0 })),
+    })
+    try {
+      await w.send('file', offer('one', '/n/a.podlite', 1))
+      await settle()
+      await w.type(' mine')
+      await w.send('file-changed-on-disk', { content: 'theirs', filePath: '/n/a.podlite', generation: 1, version: 1 })
+      await settle()
+      expect(w.editorText()).toBe('one mine')
+      await w.send('file-changed-on-disk', { content: 'one', filePath: '/n/a.podlite', generation: 1, version: 2 })
+      await settle()
+      expect(w.editorText()).toBe('one')
+      // the window's own change is not an edit: the title has no unsaved mark
+      const titles = (w.platform.setWindowTitle as any).mock.calls.map(c => c[0])
+      expect(titles[titles.length - 1]).toBe('a')
+    } finally {
+      w.unmount()
+    }
+  })
+
+  it.each([
+    ['cancelled', () => Promise.resolve({ status: 'canceled' as const })],
+    ['failed', () => Promise.resolve({ status: 'failed' as const, message: 'ENOSPC' })],
+    ['refused', () => Promise.reject(new Error('no shell'))],
+  ])('a %s save before another file keeps the text and takes nothing', async (_name, answer) => {
+    const documentOpened = vi.fn(() => Promise.resolve({ generation: 1, version: 0 }))
+    const showMessageBox = vi.fn(() => Promise.resolve({ response: 0 }))
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const w = await mountWindow({ documentOpened })
+    try {
+      await w.send('file', offer('first', '/n/a.podlite', 1))
+      await settle()
+      w.platform.saveFile = vi.fn(answer) as any
+      w.platform.showMessageBox = showMessageBox
+      await w.type(' unsaved')
+      await w.send('file', offer('second', '/n/b.podlite', 2))
+      await settle()
+      expect(showMessageBox).toHaveBeenCalledTimes(1)
+      expect(w.editorText()).toBe('first unsaved')
+      expect(documentOpened).toHaveBeenCalledTimes(1)
+      expect(documentOpened).not.toHaveBeenCalledWith(2)
+    } finally {
+      w.unmount()
+      error.mockRestore()
+    }
+  })
+
+  it('a question that fails keeps the text and takes nothing', async () => {
+    const documentOpened = vi.fn(() => Promise.resolve({ generation: 1, version: 0 }))
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const w = await mountWindow({ documentOpened })
+    try {
+      await w.send('file', offer('first', '/n/a.podlite', 1))
+      await settle()
+      w.platform.showMessageBox = vi.fn(() => Promise.reject(new Error('no dialog')))
+      await w.type(' unsaved')
+      await w.send('file', offer('second', '/n/b.podlite', 2))
+      await settle()
+      expect(w.editorText()).toBe('first unsaved')
+      expect(documentOpened).not.toHaveBeenCalledWith(2)
+    } finally {
+      w.unmount()
+      error.mockRestore()
+    }
+  })
+
+  it('Cancel in the question about unsaved text takes nothing', async () => {
+    const documentOpened = vi.fn(() => Promise.resolve({ generation: 1, version: 0 }))
+    const w = await mountWindow({ documentOpened })
+    try {
+      await w.send('file', offer('first', '/n/a.podlite', 1))
+      await settle()
+      w.platform.showMessageBox = vi.fn(() => Promise.resolve({ response: 2 }))
+      await w.type(' unsaved')
+      await w.send('file', offer('second', '/n/b.podlite', 2))
+      await settle()
+      expect(w.editorText()).toBe('first unsaved')
+      expect(documentOpened).not.toHaveBeenCalledWith(2)
+    } finally {
+      w.unmount()
     }
   })
 })

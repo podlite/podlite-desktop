@@ -1,0 +1,220 @@
+// Saving a document so that a failed save costs neither the file on disk nor the text in the window: the new bytes go
+// to a temporary file next to the target and replace it by a rename only once they are all on disk. A full disk, a
+// read-only file or a rename another program blocks leaves the old file as it was.
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static TEMP_SERIAL: AtomicU64 = AtomicU64::new(0);
+
+// The file a save writes: a link is followed, so the file it points to is replaced and the link stays a link
+pub fn save_target(path: &Path) -> io::Result<PathBuf> {
+    match fs::canonicalize(path) {
+        Ok(target) => Ok(target),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            let name = path.file_name().ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "no file name"))?;
+            let parent = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+            Ok(fs::canonicalize(parent)?.join(name))
+        }
+        Err(e) => Err(e),
+    }
+}
+
+// what the old file carries over to the new one: its mode, and on macOS its ACL and extended attributes as well
+fn carry_metadata(from: &Path, to: &Path) -> io::Result<()> {
+    fs::set_permissions(to, fs::metadata(from)?.permissions())?;
+    #[cfg(target_os = "macos")]
+    {
+        use std::ffi::CString;
+        use std::os::unix::ffi::OsStrExt;
+        let from = CString::new(from.as_os_str().as_bytes())?;
+        let to = CString::new(to.as_os_str().as_bytes())?;
+        // ACL and extended attributes only: COPYFILE_STAT would give the new bytes the old modification time
+        let flags = libc::COPYFILE_ACL | libc::COPYFILE_XATTR;
+        let done = unsafe { libc::copyfile(from.as_ptr(), to.as_ptr(), std::ptr::null_mut(), flags) };
+        if done < 0 {
+            return Err(io::Error::last_os_error());
+        }
+    }
+    Ok(())
+}
+
+fn write_temp(temp: &Path, bytes: &[u8]) -> io::Result<()> {
+    let mut file = OpenOptions::new().write(true).create_new(true).open(temp)?;
+    file.write_all(bytes)?;
+    file.sync_all()
+}
+
+// Writes the bytes to the document at path and gives the file written. On any failure the old file is untouched
+// and no temporary file is left.
+pub fn write_atomically(path: &Path, bytes: &[u8]) -> io::Result<PathBuf> {
+    let target = save_target(path)?;
+    let existing = match fs::metadata(&target) {
+        Ok(meta) => Some(meta),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+        Err(e) => return Err(e),
+    };
+    // a rename would replace a read-only file in a writable folder; a write in place would be refused, and so is this
+    if existing.as_ref().is_some_and(|meta| meta.permissions().readonly()) {
+        return Err(io::Error::new(io::ErrorKind::PermissionDenied, "the file is read-only"));
+    }
+    let dir = target.parent().ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "no folder"))?;
+    let name = target.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let serial = TEMP_SERIAL.fetch_add(1, Ordering::Relaxed);
+    let temp = dir.join(format!(".{name}.podlite-save-{}-{serial}", std::process::id()));
+    let result = write_temp(&temp, bytes)
+        .and_then(|()| if existing.is_some() { carry_metadata(&target, &temp) } else { Ok(()) })
+        .and_then(|()| fs::rename(&temp, &target));
+    if let Err(e) = result {
+        let _ = fs::remove_file(&temp);
+        return Err(e);
+    }
+    // the rename itself is kept only once the folder is on disk; a folder that cannot be synced is not an error
+    if let Ok(folder) = File::open(dir) {
+        let _ = folder.sync_all();
+    }
+    Ok(target)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    fn leftovers(dir: &Path) -> Vec<String> {
+        fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|n| n.contains("podlite-save"))
+            .collect()
+    }
+
+    #[test]
+    fn a_save_writes_the_bytes_and_leaves_no_temporary_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.podlite");
+        fs::write(&path, "old").unwrap();
+        write_atomically(&path, b"new text").unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"new text");
+        let fresh = dir.path().join("fresh.podlite");
+        write_atomically(&fresh, b"first").unwrap();
+        assert_eq!(fs::read(&fresh).unwrap(), b"first");
+        assert!(leftovers(dir.path()).is_empty());
+    }
+
+    #[test]
+    fn a_folder_without_write_access_refuses_and_keeps_the_old_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.podlite");
+        fs::write(&path, "old bytes").unwrap();
+        fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o555)).unwrap();
+        let result = write_atomically(&path, b"new");
+        fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(result.is_err());
+        assert_eq!(fs::read(&path).unwrap(), b"old bytes");
+        assert!(leftovers(dir.path()).is_empty());
+    }
+
+    #[test]
+    fn a_read_only_file_is_refused_as_a_write_in_place_would_be() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.podlite");
+        fs::write(&path, "old bytes").unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o444)).unwrap();
+        assert_eq!(write_atomically(&path, b"new").unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+        assert_eq!(fs::read(&path).unwrap(), b"old bytes");
+    }
+
+    #[test]
+    fn the_mode_of_the_old_file_is_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.podlite");
+        fs::write(&path, "old").unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o640)).unwrap();
+        write_atomically(&path, b"new").unwrap();
+        assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o640);
+    }
+
+    #[test]
+    fn a_link_stays_a_link_and_the_file_it_points_to_is_saved() {
+        let dir = tempfile::tempdir().unwrap();
+        let real = dir.path().join("real.podlite");
+        let link = dir.path().join("link.podlite");
+        fs::write(&real, "old").unwrap();
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let written = write_atomically(&link, b"through the link").unwrap();
+        assert_eq!(written, fs::canonicalize(&real).unwrap());
+        assert!(fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
+        assert_eq!(fs::read(&real).unwrap(), b"through the link");
+    }
+
+    #[test]
+    fn the_new_bytes_carry_a_new_modification_time() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.podlite");
+        fs::write(&path, "old").unwrap();
+        let yesterday = std::time::SystemTime::now() - std::time::Duration::from_secs(86_400);
+        File::options().write(true).open(&path).unwrap().set_modified(yesterday).unwrap();
+        write_atomically(&path, b"new").unwrap();
+        assert!(fs::metadata(&path).unwrap().modified().unwrap() > yesterday);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn an_extended_attribute_of_the_old_file_is_kept() {
+        use std::ffi::CString;
+        use std::os::unix::ffi::OsStrExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.podlite");
+        fs::write(&path, "old").unwrap();
+        let c_path = CString::new(path.as_os_str().as_bytes()).unwrap();
+        let name = CString::new("org.podlite.test").unwrap();
+        let set = unsafe { libc::setxattr(c_path.as_ptr(), name.as_ptr(), b"kept".as_ptr().cast(), 4, 0, 0) };
+        assert_eq!(set, 0);
+        write_atomically(&path, b"new").unwrap();
+        let mut buf = [0u8; 16];
+        let got = unsafe { libc::getxattr(c_path.as_ptr(), name.as_ptr(), buf.as_mut_ptr().cast(), buf.len(), 0, 0) };
+        assert_eq!(&buf[..got.max(0) as usize], b"kept");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn an_access_list_of_the_old_file_is_kept() {
+        use std::process::Command;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.podlite");
+        fs::write(&path, "old").unwrap();
+        // an entry the folder does not give a new file: only a carried list has it
+        let added = Command::new("chmod").args(["+a", "user:nobody allow read"]).arg(&path).status().unwrap();
+        assert!(added.success());
+        let list = |p: &Path| String::from_utf8(Command::new("ls").arg("-le").arg(p).output().unwrap().stdout).unwrap();
+        assert!(list(&path).contains("nobody allow read"));
+        write_atomically(&path, b"new").unwrap();
+        assert!(list(&path).contains("nobody allow read"), "{}", list(&path));
+    }
+
+    // On a small disk image, as Axona does: hdiutil create -size 4m -fs HFS+, attach, fill all but a little, then
+    // PODLITE_FULL_DISK_DIR=<mount point> cargo test -- --ignored a_full_disk_keeps_the_old_file
+    #[test]
+    #[ignore]
+    fn a_full_disk_keeps_the_old_file() {
+        let dir = PathBuf::from(std::env::var("PODLITE_FULL_DISK_DIR").expect("PODLITE_FULL_DISK_DIR"));
+        let path = dir.join("full.podlite");
+        fs::write(&path, "old bytes").unwrap();
+        let filler = dir.join("filler");
+        let mut f = File::create(&filler).unwrap();
+        let block = vec![0u8; 64 * 1024];
+        while f.write_all(&block).is_ok() {}
+        let _ = f.sync_all();
+        drop(f);
+        // free a little: a temporary file can be made, its 512 KiB cannot be written, the old file freed would not help
+        let len = fs::metadata(&filler).unwrap().len();
+        OpenOptions::new().write(true).open(&filler).unwrap().set_len(len.saturating_sub(64 * 1024)).unwrap();
+        let result = write_atomically(&path, &vec![b'x'; 512 * 1024]);
+        fs::remove_file(&filler).unwrap();
+        assert!(result.is_err(), "a save larger than the free space succeeded");
+        assert_eq!(fs::read(&path).unwrap(), b"old bytes");
+        assert!(leftovers(&dir).is_empty());
+    }
+}

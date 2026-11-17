@@ -250,6 +250,56 @@ describe('the Tauri platform layer', () => {
     expect(t.asks).toHaveLength(2)
   })
 
+  it('a save and the taking of a document go to the shell commands and answer what they answer', async () => {
+    const t = fakeTauri({
+      save_file: { status: 'saved', filePath: '/n/a.podlite', generation: 2, version: 1 },
+      document_opened: { generation: 3, version: 0 },
+    })
+    const platform = createTauriPlatform(t.api, start)
+    const request = { content: 'x', filePath: '/n/a.podlite', saveAs: false, generation: 2 }
+    expect(await platform.saveFile(request)).toEqual({
+      status: 'saved',
+      filePath: '/n/a.podlite',
+      generation: 2,
+      version: 1,
+    })
+    expect(t.api.invoke).toHaveBeenCalledWith('save_file', request)
+    expect(await platform.documentOpened(7)).toEqual({ generation: 3, version: 0 })
+    expect(t.api.invoke).toHaveBeenCalledWith('document_opened', { offerId: 7 })
+  })
+
+  it('the taking of a document waits until changes on disk are heard', async () => {
+    const t = fakeTauri({ document_opened: { generation: 1, version: 0 } })
+    const platform = createTauriPlatform(t.api, start)
+    platform.on('file-changed-on-disk', () => {})
+    let done = false
+    const taking = platform.documentOpened(1).then(() => (done = true))
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(t.api.invoke).not.toHaveBeenCalledWith('document_opened', expect.anything())
+    expect(done).toBe(false)
+    await t.answerListens()
+    await taking
+    expect(t.api.invoke).toHaveBeenCalledWith('document_opened', { offerId: 1 })
+  })
+
+  it('a question and a save dialog go to the shell; a shell that cannot show them answers cancel', async () => {
+    const t = fakeTauri({
+      show_message_box: { response: 1 },
+      show_save_dialog: { canceled: false, filePath: '/n/x.html' },
+    })
+    const platform = createTauriPlatform(t.api, start)
+    const options = { message: 'm', buttons: ['Reload', 'Keep mine'], defaultId: 1, cancelId: 1 }
+    expect(await platform.showMessageBox(options)).toEqual({ response: 1 })
+    expect(t.api.invoke).toHaveBeenCalledWith('show_message_box', { options })
+    expect(await platform.showSaveDialog({ title: 'Export' })).toEqual({ canceled: false, filePath: '/n/x.html' })
+    const none = createTauriPlatform(fakeTauri().api, start)
+    expect(await none.showMessageBox({ message: 'm', buttons: ['Save', 'Discard', 'Cancel'], cancelId: 2 })).toEqual({
+      response: 2,
+    })
+    expect(await none.showSaveDialog({})).toEqual({ canceled: true })
+  })
+
   it('a watch the shell refuses is rejected', async () => {
     const platform = createTauriPlatform(fakeTauri().api, start)
     await expect(platform.watchIncludes(2, [])).rejects.toThrow('no watch_includes')

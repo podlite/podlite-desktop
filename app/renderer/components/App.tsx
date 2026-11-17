@@ -32,6 +32,8 @@ import '@podlite/editor-react/lib/Editor.css'
 import * as ReactDOM from 'react-dom'
 import { waitDrawn } from '../utils/wait-drawn'
 import { editorLinkToOpen, interceptPreviewLinks } from '../links'
+import { DocumentSession, makeDocumentSession } from '../document-session'
+import { DiskChange } from '../../platform/types'
 import { ImageResolver, makeImageResolver } from '../utils/image-src'
 import { getPaths, getPlatform } from '../platform'
 import { IncludeStore, makeIncludeStore, pathToOpen, resolveFileLink, saveAsset as saveAssetFile } from '../documents'
@@ -314,10 +316,11 @@ export const prepareHTML = (
 const App = () => {
   const textRef = React.useRef('')
   const [text, updateText] = useState('')
-  // Stable setter that updates ref immediately, defers state update
-  const updateTextFromEditor = React.useCallback((content: string) => {
-    textRef.current = content
-  }, [])
+  // the user's edits: each one counts, so a save can tell whether the text it sent is still the text in the window
+  const revisionRef = React.useRef(0)
+  // The text the window last put in the editor itself, as CodeMirror holds it (LF). The editor calls onChange a frame
+  // after a change, so the call that brings exactly this text back is the window's own change, not an edit.
+  const appliedRef = React.useRef<string | null>(null)
   const [filePath, setFilePath] = useState('')
   const [fileType, setFileType] = useState<'podlite' | 'markdown'>('podlite')
   const [isPreviewMode, setPreviewMode] = useState(false)
@@ -332,8 +335,15 @@ const App = () => {
   const filePathRef = React.useRef('')
   const isPreviewModeRef = React.useRef(false)
   const isHalfPreviewModeRef = React.useRef(false)
-  isTextChangedRef.current = isTextChanged
-  filePathRef.current = filePath
+  // the refs of the mark and the path change at once with the state, as the session reads them right away
+  const setDirty = React.useCallback((dirty: boolean) => {
+    isTextChangedRef.current = dirty
+    setTextChanged(dirty)
+  }, [])
+  const setPath = React.useCallback((path: string) => {
+    filePathRef.current = path
+    setFilePath(path)
+  }, [])
   isPreviewModeRef.current = isPreviewMode
   isHalfPreviewModeRef.current = isHalfPreviewMode
   const setEditorState = React.useCallback(
@@ -364,29 +374,56 @@ const App = () => {
     getPlatform().setWindowTitle(`${fileName || '[new]'}${isTextChanged ? ' *' : ''}`)
   }, [isTextChanged, filePath])
 
-  useEffect(() => {
-    const handlerFileSaved = (_, { filePath }) => {
-      setTextChanged(false)
-      setFilePath(filePath)
-    }
-    getPlatform().on('file-saved', handlerFileSaved)
-    return () => {
-      getPlatform().off('file-saved', handlerFileSaved)
-    }
-  }, [])
+  // A file's text goes in as the file's own, not as an edit. CodeMirror shows the text with LF; the window keeps the
+  // string as read, so a CRLF file is saved as it came until it is edited. The editor's view is changed directly, so
+  // the text goes in even when it equals what React already holds.
+  const applyText = React.useCallback(
+    (content: string, fromDisk: boolean) => {
+      const savedCursor = editorStateRef.current.cursorOffset ?? 0
+      textRef.current = content
+      updateText(content)
+      setDirty(false)
+      const view = editorComponentRef.current?.editor?.current?.view
+      const shown = content.replace(/\r\n?/g, '\n')
+      if (view && view.state.doc.toString() !== shown) {
+        appliedRef.current = shown
+        view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: content } })
+      }
+      if (fromDisk && view) {
+        // the cursor stays where it was, as far as the new text reaches
+        requestAnimationFrame(() => {
+          view.dispatch({ selection: { anchor: Math.min(savedCursor, view.state.doc.length) } })
+          view.focus()
+        })
+      }
+    },
+    [setDirty],
+  )
+
+  const sessionRef = React.useRef<DocumentSession>()
+  if (!sessionRef.current) {
+    sessionRef.current = makeDocumentSession(getPlatform(), {
+      text: () => textRef.current,
+      revision: () => revisionRef.current,
+      isDirty: () => isTextChangedRef.current,
+      filePath: () => filePathRef.current,
+      saved: (path, unchanged) => {
+        setPath(path)
+        if (unchanged) setDirty(false)
+      },
+      apply: (content, fromDisk) => applyText(content, fromDisk),
+    })
+  }
+  const session = sessionRef.current
 
   // hot keys
   useEffect(() => {
+    // an untitled document is saved too: the shell asks where
     const saveFileAction = () => {
-      // Trigger save when there are unsaved edits OR when the document is
-      // untitled (no path yet). For an untitled doc the main-process save
-      // handler falls back to a Save-As dialog so the user can name it.
-      if (isTextChangedRef.current || !filePathRef.current) {
-        getPlatform().saveFile({ content: textRef.current, filePath: filePathRef.current })
-      }
+      session.save(false)
     }
     const saveFileAsAction = () => {
-      getPlatform().saveFileAs({ content: textRef.current })
+      session.save(true)
     }
     const togglePreviewMode = e => {
       Object.hasOwnProperty.call(e, 'preventDefault') && e.preventDefault()
@@ -461,15 +498,17 @@ const App = () => {
   )
 
   // desktop section - start
+  // A document offered by the shell (named at launch or chosen with Open). Unsaved text is asked about first; the
+  // new file goes in only when that text is saved or given up, never on a failed or cancelled save.
   useEffect(() => {
     const handlerContent = async (
       _,
-      { content, filePath: newFilePath, fileType: newFileType, editorState: savedEditorState, openInPreview },
+      { content, filePath: newFilePath, fileType: newFileType, editorState: savedEditorState, openInPreview, offerId },
     ) => {
       try {
-        // Check if current file has unsaved changes
-        if (isTextChanged) {
-          const confirmResult = await getPlatform().showMessageBox({
+        if (newFilePath && newFilePath === filePathRef.current) return
+        if (isTextChangedRef.current) {
+          const { response } = await getPlatform().showMessageBox({
             type: 'warning',
             buttons: ['Save', 'Discard', 'Cancel'],
             defaultId: 0,
@@ -477,78 +516,45 @@ const App = () => {
             message: 'The current file has unsaved changes.',
             detail: 'Do you want to save it before opening the new file?',
           })
-
-          if (confirmResult.response === 2) {
-            // Cancel
-            return
-          } else if (confirmResult.response === 0) {
-            // Save current file first
-            await new Promise(resolve => {
-              const saveHandler = () => {
-                getPlatform().off('file-saved', saveHandler)
-                resolve(true)
-              }
-              getPlatform().on('file-saved', saveHandler)
-              getPlatform().saveFile({ content: textRef.current, filePath })
-            })
+          if (response === 2) return
+          if (response === 0) {
+            const saved = await session.save(false)
+            if (saved.status !== 'saved' || isTextChangedRef.current) return
           }
-          // If response === 1 (Discard), continue without saving
         }
+        await session.take(offerId, () => {
+          setPath(newFilePath)
+          setFileType(newFileType || 'podlite')
+          applyText(content, false)
 
-        setFilePath(newFilePath)
-        setFileType(newFileType || 'podlite')
-        textRef.current = content
-        updateText(content)
-        setTextChanged(false)
+          // Reset view mode before applying new state
+          setPreviewMode(false)
+          setHalfPreviewMode(false)
 
-        // Reset view mode before applying new state
-        setPreviewMode(false)
-        setHalfPreviewMode(false)
-
-        // Restore view mode: per-file saved → openInPreview setting → editor
-        if (savedEditorState && (savedEditorState.isPreviewMode || savedEditorState.isHalfPreviewMode)) {
-          if (savedEditorState.isPreviewMode) setPreviewMode(true)
-          if (savedEditorState.isHalfPreviewMode) setHalfPreviewMode(true)
-        } else if (openInPreview && newFilePath) {
-          setPreviewMode(true)
-        }
-        setInitialEditorState(savedEditorState || {})
+          // Restore view mode: per-file saved → openInPreview setting → editor
+          if (savedEditorState && (savedEditorState.isPreviewMode || savedEditorState.isHalfPreviewMode)) {
+            if (savedEditorState.isPreviewMode) setPreviewMode(true)
+            if (savedEditorState.isHalfPreviewMode) setHalfPreviewMode(true)
+          } else if (openInPreview && newFilePath) {
+            setPreviewMode(true)
+          }
+          setInitialEditorState(savedEditorState || {})
+        })
       } catch (error) {
+        // the window keeps its text: nothing is loaded over it on a failure
         console.error('Error in handlerContent:', error)
-        // Fallback: load the new file anyway
-        setFilePath(newFilePath)
-        setFileType(newFileType || 'podlite')
-        textRef.current = content
-        updateText(content)
-        setTextChanged(false)
       }
     }
     getPlatform().on('file', handlerContent)
     return () => {
       getPlatform().off('file', handlerContent)
     }
-  }, [isTextChanged, filePath])
+  }, [])
 
-  // Handle external file changes (file watcher in main process)
+  // the open document changed on disk: the session takes it, asks when there is unsaved text
   useEffect(() => {
-    const handleFileChangedOnDisk = (_, { content }) => {
-      // Save cursor position before replacing text
-      const savedCursor = editorStateRef.current.cursorOffset ?? 0
-
-      textRef.current = content
-      updateText(content)
-      setTextChanged(false)
-
-      // Restore cursor position and focus after React re-render + CodeMirror update
-      requestAnimationFrame(() => {
-        const view = editorComponentRef.current?.editor?.current?.view
-        if (view) {
-          const maxPos = view.state.doc.length
-          const clampedPos = Math.min(savedCursor, maxPos)
-          view.dispatch({ selection: { anchor: clampedPos } })
-          view.focus()
-        }
-      })
+    const handleFileChangedOnDisk = (_, change: DiskChange) => {
+      session.diskChanged(change)
     }
     getPlatform().on('file-changed-on-disk', handleFileChangedOnDisk)
     return () => {
@@ -598,8 +604,12 @@ const App = () => {
       ref={editorComponentRef}
       language={fileType}
       onChange={(content: string) => {
-        updateTextFromEditor(content)
-        if (!isTextChanged) setTextChanged(true)
+        const own = appliedRef.current
+        appliedRef.current = null
+        if (content === own) return
+        revisionRef.current++
+        textRef.current = content
+        if (!isTextChangedRef.current) setDirty(true)
       }}
       onOpenLink={(url: string) =>
         getPlatform().openUrl(editorLinkToOpen(getPaths(), url, filePath, getPlatform().homeDir()))

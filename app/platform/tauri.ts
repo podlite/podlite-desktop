@@ -1,4 +1,4 @@
-import type { DirEntry, Platform, ShellListener } from './types'
+import type { DirEntry, Opened, Platform, SaveResult, ShellListener } from './types'
 import { setPlatform } from '../renderer/platform'
 
 // What the adapter needs from Tauri, passed in so a test can hand in its own. The real one is @tauri-apps/api.
@@ -44,7 +44,6 @@ export const createTauriPlatform = (api: TauriApi, start: TauriStart): Platform 
       )
       .then(deliverFiles)
   }
-  const quiet = (what: string) => () => console.warn(notYet(what))
   const refuse = (what: string) => (): Promise<never> => Promise.reject(new Error(notYet(what)))
   return {
     pathKind: start.pathKind,
@@ -74,20 +73,30 @@ export const createTauriPlatform = (api: TauriApi, start: TauriStart): Platform 
       entry.dropped = true
       entry.unlisten?.()
     },
-    saveFile: quiet('saveFile'),
-    saveFileAs: quiet('saveFileAs'),
+    saveFile: request => api.invoke<SaveResult>('save_file', request),
+    // the shell starts watching the document now: the window must already hear what it sends
+    documentOpened: async offerId => {
+      await Promise.all(Array.from(unconfirmed.get('file-changed-on-disk') ?? []))
+      return api.invoke<Opened>('document_opened', { offerId })
+    },
     setWindowTitle: title => {
       api.invoke('set_title', { title }).catch(() => console.warn(notYet('setWindowTitle')))
     },
     openUrl: url => {
       api.invoke('open_url', { url }).catch(() => console.warn(notYet('openUrl')))
     },
-    // no dialog yet: every question is answered as if cancelled
+    // a sheet of the window; a dialog the shell cannot show is answered as if cancelled
     showMessageBox: options =>
-      Promise.resolve({
-        response: options.cancelId ?? (options.buttons && options.buttons.length > 0 ? options.buttons.length - 1 : 0),
-      }),
-    showSaveDialog: () => Promise.resolve({ canceled: true }),
+      api
+        .invoke<{ response: number }>('show_message_box', { options })
+        .catch(() => ({
+          response:
+            options.cancelId ?? (options.buttons && options.buttons.length > 0 ? options.buttons.length - 1 : 0),
+        })),
+    showSaveDialog: options =>
+      api
+        .invoke<{ canceled: boolean; filePath?: string }>('show_save_dialog', { options })
+        .catch(() => ({ canceled: true })),
     htmlToPdf: () => Promise.reject(new Error(notYet('htmlToPdf'))),
     readMediaAsDataUrl: path =>
       api
