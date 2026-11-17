@@ -129,6 +129,20 @@ impl Documents {
         self.current.lock().unwrap().watching
     }
 
+    pub fn generation(&self) -> u64 {
+        self.current.lock().unwrap().generation
+    }
+
+    // the file an offer is for, as it will be held (the target of a link)
+    pub fn offer_path(&self, offer_id: u64) -> Option<PathBuf> {
+        self.offers.lock().unwrap().get(&offer_id).map(|o| o.path.clone())
+    }
+
+    // the window did not take an offer: it is forgotten, and the file it was for given back
+    pub fn decline(&self, offer_id: u64) -> Option<PathBuf> {
+        self.offers.lock().unwrap().remove(&offer_id).map(|o| o.path)
+    }
+
     // The window shows the offered bytes: they become the document, the watcher moves to its folder, and the disk is
     // compared with them at once, so a change made after the file was read is not lost; that change comes back here.
     pub fn accept(&self, offer_id: u64) -> Result<(u64, u64, Option<Change>), String> {

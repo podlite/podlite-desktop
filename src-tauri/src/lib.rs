@@ -2,15 +2,18 @@
 // items and the two preview switches, and the folders watched for the preview. Saving, dialogs, more windows and
 // export come later.
 mod doc;
+mod registry;
 mod save;
+mod session;
 mod watch;
+mod windows;
 
 use base64::Engine;
 use serde::Deserialize;
 use serde::Serialize;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
-use tauri::menu::{Menu, MenuItem, PredefinedMenuItem, Submenu};
+use std::sync::Arc;
+use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu};
 use tauri::webview::NewWindowResponse;
 use tauri::{AppHandle, Emitter, Manager, Url, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind, MessageDialogResult};
@@ -88,10 +91,10 @@ fn is_own_page(url: &Url, dev_url: Option<&Url>) -> bool {
 // WebKit does not bring a file: navigation from the app's page here at all (the window just stays, so a file link
 // opens only through the interface), and a link with target=_blank comes to on_navigation before any new-window
 // request; on_new_window is for the systems that ask for a new window first.
-fn build_main_window(app: &AppHandle) -> tauri::Result<WebviewWindow> {
+pub(crate) fn build_window(app: &AppHandle, label: &str) -> tauri::Result<WebviewWindow> {
     let dev_url = if tauri::is_dev() { app.config().build.dev_url.clone() } else { None };
     let builder =
-        WebviewWindowBuilder::new(app, "main", WebviewUrl::default()).title("podlite").inner_size(1100.0, 800.0);
+        WebviewWindowBuilder::new(app, label, WebviewUrl::default()).title("podlite").inner_size(1100.0, 800.0);
     let handle = app.clone();
     let builder = if cfg!(feature = "red-nav") {
         builder
@@ -124,15 +127,16 @@ fn build_main_window(app: &AppHandle) -> tauri::Result<WebviewWindow> {
 // listens) or chosen with Open. offer_id names the bytes read, which the window takes with document_opened.
 #[derive(Serialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
-struct FilePayload {
+pub(crate) struct FilePayload {
     content: String,
     file_path: String,
     file_type: &'static str,
-    offer_id: u64,
+    pub(crate) offer_id: u64,
+    // the editor state a restored window comes back with, and the setting «Open Files in Preview»
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) editor_state: Option<serde_json::Value>,
+    pub(crate) open_in_preview: bool,
 }
-
-#[derive(Default)]
-struct LaunchFiles(Mutex<Vec<FilePayload>>);
 
 // The first argument that is not a switch (macOS adds -psn_... to a launch from Finder); after -- the next one
 // as it is. A relative path is taken from the folder the shell started in.
@@ -160,13 +164,20 @@ fn file_type(path: &Path) -> &'static str {
     }
 }
 
-fn read_document(docs: &doc::Documents, path: &Path) -> std::io::Result<FilePayload> {
+pub(crate) fn read_document(docs: &doc::Documents, path: &Path) -> std::io::Result<FilePayload> {
     let (offer_id, content) = docs.offer(path)?;
-    Ok(FilePayload { content, file_path: path.to_string_lossy().into_owned(), file_type: file_type(path), offer_id })
+    Ok(FilePayload {
+        content,
+        file_path: path.to_string_lossy().into_owned(),
+        file_type: file_type(path),
+        offer_id,
+        editor_state: None,
+        open_in_preview: false,
+    })
 }
 
 // why a document cannot be opened, as the Electron app said it: a file kept only online times out
-fn read_error_detail(error: &std::io::Error) -> String {
+pub(crate) fn read_error_detail(error: &std::io::Error) -> String {
     if error.kind() == std::io::ErrorKind::TimedOut {
         format!("{error}\n\nIf the file is stored online only, download it and open it again.")
     } else {
@@ -174,12 +185,12 @@ fn read_error_detail(error: &std::io::Error) -> String {
     }
 }
 
-fn file_name(path: &Path) -> String {
+pub(crate) fn file_name(path: &Path) -> String {
     path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| path.to_string_lossy().into_owned())
 }
 
 // a message as a sheet of the window; without a parent macOS shows a system alert that outlives the app
-fn tell_error(window: &WebviewWindow, message: String, detail: String) {
+pub(crate) fn tell_error(window: &WebviewWindow, message: String, detail: String) {
     window
         .app_handle()
         .dialog()
@@ -191,8 +202,8 @@ fn tell_error(window: &WebviewWindow, message: String, detail: String) {
 }
 
 #[tauri::command]
-fn take_files(launch: tauri::State<LaunchFiles>) -> Vec<FilePayload> {
-    std::mem::take(&mut *launch.0.lock().unwrap())
+fn take_files(window: WebviewWindow, shell: tauri::State<Arc<windows::Shell>>) -> Vec<FilePayload> {
+    shell.take_files(window.label())
 }
 
 #[derive(Serialize, Debug, PartialEq)]
@@ -206,7 +217,7 @@ struct Opened {
 
 #[derive(Serialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
-struct Changed {
+pub(crate) struct Changed {
     content: String,
     file_path: String,
     generation: u64,
@@ -221,9 +232,31 @@ impl From<doc::Change> for Changed {
 
 // the window shows the offered bytes; a change on disk since they were read comes back in the answer
 #[tauri::command]
-fn document_opened(docs: tauri::State<doc::Documents>, offer_id: u64) -> Result<Opened, String> {
-    let (generation, version, changed) = docs.accept(offer_id)?;
-    Ok(Opened { generation, version, changed: changed.map(Changed::from), watching: docs.watching() })
+fn document_opened(
+    window: WebviewWindow,
+    shell: tauri::State<Arc<windows::Shell>>,
+    offer_id: u64,
+) -> Result<Opened, String> {
+    let (generation, version, changed, watching) = shell.accept(window.label(), offer_id)?;
+    Ok(Opened { generation, version, changed: changed.map(Changed::from), watching })
+}
+
+// the window did not take an offer (Cancel, a failed save): the file it was for is free again
+#[tauri::command]
+fn document_declined(app: AppHandle, window: WebviewWindow, shell: tauri::State<Arc<windows::Shell>>, offer_id: u64) {
+    shell.decline(&app, window.label(), offer_id);
+}
+
+// what the editor of the window shows now, for the session
+#[tauri::command]
+fn session_state(
+    window: WebviewWindow,
+    shell: tauri::State<Arc<windows::Shell>>,
+    generation: u64,
+    seq: u64,
+    editor_state: serde_json::Value,
+) -> bool {
+    shell.snapshot(window.label(), generation, seq, editor_state)
 }
 
 #[derive(Serialize, Debug, PartialEq)]
@@ -247,8 +280,9 @@ enum SaveResult {
 // for a document the window has left writes nothing.
 #[tauri::command]
 async fn save_file(
+    app: AppHandle,
     window: WebviewWindow,
-    docs: tauri::State<'_, doc::Documents>,
+    shell: tauri::State<'_, Arc<windows::Shell>>,
     content: String,
     file_path: String,
     save_as: bool,
@@ -269,7 +303,23 @@ async fn save_file(
     } else {
         PathBuf::from(&file_path)
     };
-    match docs.save(&target, &content, generation) {
+    let label = window.label().to_string();
+    let Some(docs) = shell.docs(&label) else { return Ok(SaveResult::Stale) };
+    // one file has one window: a file another window holds or is opening is not written over
+    let claimed = save::save_target(&target).unwrap_or_else(|_| target.clone());
+    if let Err(owner) = shell.claim_for_save(&label, &claimed) {
+        eprintln!("podlite: {} is held by {owner}", claimed.display());
+        let message = format!("{} is open in another window", file_name(&claimed));
+        tell_error(&window, message.clone(), "Close it there, or save under another name.".into());
+        return Ok(SaveResult::Failed { message });
+    }
+    let result = docs.save(&target, &content, generation);
+    let written = match &result {
+        Ok(Some((written, _, _))) => Some(written.clone()),
+        _ => None,
+    };
+    shell.save_ended(&app, &label, &claimed, written.as_deref());
+    match result {
         Ok(Some((written, generation, version))) => {
             let watching = docs.watching();
             Ok(SaveResult::Saved { file_path: written.to_string_lossy().into_owned(), generation, version, watching })
@@ -362,29 +412,22 @@ async fn show_save_dialog(window: WebviewWindow, options: SaveDialogOptions) -> 
     }
 }
 
-// File → Open: a chosen file goes to the window as the launch document does; a folder, the open document itself or
-// a cancel changes nothing, a file that cannot be read gives a message and leaves the window as it is
+// File → Open: the window the command is for is fixed before the dialog; the chosen file goes where the registry
+// says (the window that has it, this window if empty, else a new one); a folder or a cancel changes nothing
 fn open_with_dialog(app: &AppHandle) {
     let app = app.clone();
+    let from = app.state::<Arc<windows::Shell>>().menu_target();
     tauri::async_runtime::spawn_blocking(move || {
-        let Some(window) = app.get_webview_window("main") else { return };
-        let Some(path) = app.dialog().file().set_parent(&window).blocking_pick_file().and_then(|p| p.into_path().ok())
-        else {
-            return;
-        };
-        let docs = app.state::<doc::Documents>();
-        if path.is_dir() || save::save_target(&path).ok().is_some_and(|t| Some(t) == docs.path()) {
+        let parent = from.as_deref().and_then(|l| app.get_webview_window(l));
+        let mut dialog = app.dialog().file();
+        if let Some(window) = &parent {
+            dialog = dialog.set_parent(window);
+        }
+        let Some(path) = dialog.blocking_pick_file().and_then(|p| p.into_path().ok()) else { return };
+        if path.is_dir() {
             return;
         }
-        match read_document(&docs, &path) {
-            Ok(file) => {
-                let _ = window.emit("file", file);
-            }
-            Err(e) => {
-                eprintln!("podlite: cannot open {}: {e}", path.display());
-                tell_error(&window, format!("Cannot open {}", file_name(&path)), read_error_detail(&e));
-            }
-        }
+        windows::open_file(&app, from.as_deref(), &path);
     });
 }
 
@@ -453,14 +496,15 @@ fn list_dir(path: String) -> Result<Vec<DirEntry>, String> {
 // answers after the watcher has taken the roots: a change made after the answer reaches the window
 #[tauri::command]
 fn watch_includes(
-    watch: tauri::State<watch::Watch>,
+    window: WebviewWindow,
+    shell: tauri::State<Arc<windows::Shell>>,
     generation: u64,
     roots: Vec<watch::WatchRoot>,
 ) -> Result<(), String> {
-    watch.watch(generation, roots)
+    shell.watch(window.label()).ok_or("no such window")?.watch(generation, roots)
 }
 
-fn build_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
+fn build_menu(app: &AppHandle, open_in_preview: bool) -> tauri::Result<Menu<tauri::Wry>> {
     let app_menu = Submenu::with_items(app, "podlite", true, &[&PredefinedMenuItem::quit(app, None)?])?;
     // without these items the macOS web view gets no Cmd+C and Cmd+V
     let edit = Submenu::with_items(
@@ -484,6 +528,15 @@ fn build_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
         &[
             &MenuItem::with_id(app, "view-preview-toggle", "Toggle Preview", true, Some("CmdOrCtrl+\\"))?,
             &MenuItem::with_id(app, "view-halfpreview-toggle", "Toggle Half Preview", true, Some("CmdOrCtrl+."))?,
+            &PredefinedMenuItem::separator(app)?,
+            &CheckMenuItem::with_id(
+                app,
+                OPEN_IN_PREVIEW,
+                "Open Files in Preview",
+                true,
+                open_in_preview,
+                None::<&str>,
+            )?,
         ],
     )?;
     let file = Submenu::with_items(
@@ -500,58 +553,36 @@ fn build_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
     Menu::with_items(app, &[&app_menu, &file, &edit, &view])
 }
 
+const OPEN_IN_PREVIEW: &str = "view-open-in-preview";
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
-        .manage(LaunchFiles::default())
-        .menu(|app| build_menu(app))
-        // a menu item tells the window the event the interface listens to under the same name
+        // a menu item tells the window it is for (the focused one, else the last focused) the event the interface
+        // listens to under the same name
         .on_menu_event(|app, event| {
-            if event.id().as_ref() == "file-open" {
+            let id = event.id().as_ref();
+            if id == "file-open" {
                 return open_with_dialog(app);
             }
-            if let Some(window) = app.get_webview_window("main") {
-                let _ = window.emit(event.id().as_ref(), serde_json::json!({}));
+            let shell = app.state::<Arc<windows::Shell>>();
+            if id == OPEN_IN_PREVIEW {
+                return shell.set_open_in_preview(!shell.open_in_preview());
+            }
+            if let Some(label) = shell.menu_target() {
+                let _ = app.emit_to(label.as_str(), id, serde_json::json!({}));
             }
         })
         .setup(|app| {
-            let handle = app.handle().clone();
-            // the paths go to the window as include-target-changed; an empty list asks to read everything again
-            app.manage(watch::Watch::new(move |paths| {
-                if let Some(window) = handle.get_webview_window("main") {
-                    let _ = window.emit("include-target-changed", serde_json::json!({ "absPaths": paths }));
-                }
-            }));
-            let handle = app.handle().clone();
-            // a change of the open document on disk goes to the window with its generation
-            app.manage(doc::Documents::new(move |change| {
-                handle
-                    .get_webview_window("main")
-                    .is_some_and(|window| window.emit("file-changed-on-disk", Changed::from(change)).is_ok())
-            }));
+            let session = windows::import(app.handle());
+            let writer = session::Writer::start(windows::session_dir(app.handle()), windows::log);
+            app.manage(Arc::new(windows::Shell::new(writer, session.open_in_preview)));
+            app.set_menu(build_menu(app.handle(), session.open_in_preview)?)?;
             let args: Vec<String> = std::env::args().collect();
             let cwd = std::env::current_dir().unwrap_or_default();
-            let docs = app.state::<doc::Documents>();
-            let launch_error = launch_path(&args, &cwd).and_then(|path| match read_document(&docs, &path) {
-                Ok(file) => {
-                    app.state::<LaunchFiles>().0.lock().unwrap().push(file);
-                    None
-                }
-                Err(e) => Some(format!("Cannot open {}: {e}", path.display())),
-            });
-            let window = build_main_window(app.handle())?;
-            // The window opens empty and stays usable. The message is a sheet of the window: without a parent macOS
-            // shows it as a system alert that outlives the app. show, not blocking_show, which hangs the main thread.
-            if let Some(message) = launch_error {
-                app.dialog()
-                    .message(message)
-                    .title("podlite")
-                    .kind(MessageDialogKind::Error)
-                    .parent(&window)
-                    .show(|_| {});
-            }
+            windows::restore(app.handle(), &session, launch_path(&args, &cwd))?;
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -566,12 +597,15 @@ pub fn run() {
             watch_includes,
             take_files,
             document_opened,
+            document_declined,
+            session_state,
             save_file,
             show_message_box,
             show_save_dialog
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running the Podlite shell");
+        .build(tauri::generate_context!())
+        .expect("error while building the Podlite shell")
+        .run(|app, event| windows::on_run_event(app, &event));
 }
 
 #[cfg(test)]
