@@ -244,6 +244,7 @@ impl Shell {
     // once written, the exit the shell asks for goes through.
     pub fn exit_requested(self: &Arc<Self>, app: &AppHandle, api: &tauri::ExitRequestApi) {
         let decision = self.exit.lock().unwrap().requested();
+        log(format!("exit requested: {decision:?}"));
         match decision {
             OnExitRequest::Let => {}
             OnExitRequest::Hold => api.prevent_exit(),
@@ -260,8 +261,9 @@ impl Shell {
                 let app = app.clone();
                 std::thread::spawn(move || {
                     if !cfg!(feature = "red-exit") {
-                        if let Err(e) = shell.writer.last(last) {
-                            log(format!("last version not written: {e}"));
+                        match shell.writer.last(last) {
+                            Ok(()) => log("last version written"),
+                            Err(e) => log(format!("last version not written: {e}")),
                         }
                     }
                     shell.exit.lock().unwrap().written();
