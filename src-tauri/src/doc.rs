@@ -18,6 +18,8 @@ struct Current {
     // orders the states of one document: grows with every save and every change sent, under the lock
     version: u64,
     watcher: Option<RecommendedWatcher>,
+    // whether the folder of the document is watched; a watcher that cannot start leaves the window to say so
+    watching: bool,
 }
 
 // a file read for the window and not yet taken: the window takes exactly these bytes, not what the disk holds later
@@ -35,6 +37,8 @@ pub struct Change {
 }
 
 pub type TellChange = Arc<dyn Fn(Change) + Send + Sync>;
+
+const KEPT_OFFERS: usize = 4;
 
 pub struct Documents {
     current: Arc<Mutex<Current>>,
@@ -103,12 +107,22 @@ impl Documents {
         let path = save::save_target(path)?;
         let content = String::from_utf8_lossy(&bytes).into_owned();
         let id = self.next_offer.fetch_add(1, Ordering::Relaxed);
-        self.offers.lock().unwrap().insert(id, Offer { path, bytes });
+        let mut offers = self.offers.lock().unwrap();
+        // an offer the window turned down is never taken; only the latest few are kept
+        while offers.len() >= KEPT_OFFERS {
+            let oldest = *offers.keys().min().unwrap();
+            offers.remove(&oldest);
+        }
+        offers.insert(id, Offer { path, bytes });
         Ok((id, content))
     }
 
     pub fn path(&self) -> Option<PathBuf> {
         self.current.lock().unwrap().path.clone()
+    }
+
+    pub fn watching(&self) -> bool {
+        self.current.lock().unwrap().watching
     }
 
     // The window shows the offered bytes: they become the document, the watcher moves to its folder, and the disk is
@@ -174,6 +188,7 @@ impl Documents {
     // replaces the file a file watch would hold
     fn rewatch(&self, current: &mut Current) {
         current.watcher = None;
+        current.watching = false;
         let Some(folder) = current.path.as_ref().and_then(|p| p.parent()).map(Path::to_path_buf) else { return };
         let (tx, rx) = mpsc::channel();
         let Ok(mut watcher) = notify::recommended_watcher(tx) else {
@@ -189,6 +204,7 @@ impl Documents {
         let on_spell: Tell = Box::new(move |paths| Documents::on_change(&state, &tell, paths));
         std::thread::spawn(move || tell_quiet_spells(rx, Arc::new(on_spell)));
         current.watcher = Some(watcher);
+        current.watching = true;
     }
 
     #[cfg(test)]
@@ -360,6 +376,35 @@ mod tests {
         assert_eq!(fs::read(&a).unwrap(), b"a");
         let current = docs.current.lock().unwrap();
         assert_eq!((current.path.clone(), current.generation, current.bytes.clone()), (Some(b), of_b, b"b".to_vec()));
+    }
+
+    #[test]
+    fn a_folder_that_cannot_be_watched_is_known() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = fs::canonicalize(dir.path()).unwrap();
+        let sub = root.join("sub");
+        fs::create_dir(&sub).unwrap();
+        let path = sub.join("a.podlite");
+        fs::write(&path, "a").unwrap();
+        let (docs, _) = documents();
+        opened(&docs, &path);
+        assert!(docs.watching());
+        let (id, _) = docs.offer(&path).unwrap();
+        fs::remove_dir_all(&sub).unwrap();
+        docs.accept(id).unwrap();
+        assert!(!docs.watching(), "a folder gone before the taking cannot be watched");
+    }
+
+    #[test]
+    fn only_the_latest_offers_are_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = fs::canonicalize(dir.path()).unwrap().join("a.podlite");
+        fs::write(&path, "a").unwrap();
+        let (docs, _) = documents();
+        let ids: Vec<u64> = (0..6).map(|_| docs.offer(&path).unwrap().0).collect();
+        assert_eq!(docs.offers.lock().unwrap().len(), KEPT_OFFERS);
+        assert!(docs.accept(ids[0]).is_err(), "the oldest offer is gone");
+        assert!(docs.accept(ids[5]).is_ok());
     }
 
     #[test]

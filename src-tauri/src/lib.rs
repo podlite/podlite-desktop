@@ -200,6 +200,7 @@ struct Opened {
     generation: u64,
     version: u64,
     changed: Option<Changed>,
+    watching: bool,
 }
 
 #[derive(Serialize, Clone, Debug, PartialEq)]
@@ -221,14 +222,14 @@ impl From<doc::Change> for Changed {
 #[tauri::command]
 fn document_opened(docs: tauri::State<doc::Documents>, offer_id: u64) -> Result<Opened, String> {
     let (generation, version, changed) = docs.accept(offer_id)?;
-    Ok(Opened { generation, version, changed: changed.map(Changed::from) })
+    Ok(Opened { generation, version, changed: changed.map(Changed::from), watching: docs.watching() })
 }
 
 #[derive(Serialize, Debug, PartialEq)]
 #[serde(tag = "status", rename_all = "camelCase")]
 enum SaveResult {
     #[serde(rename_all = "camelCase")]
-    Saved { file_path: String, generation: u64, version: u64 },
+    Saved { file_path: String, generation: u64, version: u64, watching: bool },
     Canceled,
     Failed { message: String },
     Stale,
@@ -262,7 +263,8 @@ async fn save_file(
     };
     match docs.save(&target, &content, generation) {
         Ok(Some((written, generation, version))) => {
-            Ok(SaveResult::Saved { file_path: written.to_string_lossy().into_owned(), generation, version })
+            let watching = docs.watching();
+            Ok(SaveResult::Saved { file_path: written.to_string_lossy().into_owned(), generation, version, watching })
         }
         Ok(None) => Ok(SaveResult::Stale),
         Err(e) => {
@@ -665,10 +667,10 @@ mod tests {
 
     #[test]
     fn a_save_result_names_its_status_for_the_interface() {
-        let saved = SaveResult::Saved { file_path: "/n/a.podlite".into(), generation: 2, version: 3 };
+        let saved = SaveResult::Saved { file_path: "/n/a.podlite".into(), generation: 2, version: 3, watching: true };
         assert_eq!(
             serde_json::to_value(&saved).unwrap(),
-            serde_json::json!({ "status": "saved", "filePath": "/n/a.podlite", "generation": 2, "version": 3 })
+            serde_json::json!({ "status": "saved", "filePath": "/n/a.podlite", "generation": 2, "version": 3, "watching": true })
         );
         assert_eq!(serde_json::to_value(SaveResult::Stale).unwrap(), serde_json::json!({ "status": "stale" }));
         assert_eq!(serde_json::to_value(SaveResult::Canceled).unwrap(), serde_json::json!({ "status": "canceled" }));

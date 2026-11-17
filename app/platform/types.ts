@@ -23,7 +23,7 @@ export type ShellListener<T = unknown> = (event: unknown, payload: T) => void
 
 // how a save went; only 'saved' means the file holds the text. 'stale': the window had left the document meanwhile
 export type SaveResult =
-  | { status: 'saved'; filePath: string; generation: number; version: number }
+  | { status: 'saved'; filePath: string; generation: number; version: number; watching?: boolean }
   | { status: 'canceled' }
   | { status: 'failed'; message: string }
   | { status: 'stale' }
@@ -33,7 +33,8 @@ export type SaveResult =
 export type DiskChange = { content: string; filePath: string; generation: number; version: number }
 
 // the window took an offered document: its generation and version, and a change made on disk since the file was read
-export type Opened = { generation: number; version: number; changed?: DiskChange }
+// watching false: the shell could not watch the file, and changes made outside will not be seen
+export type Opened = { generation: number; version: number; changed?: DiskChange; watching?: boolean }
 
 // a folder the shell watches for the preview: its changes come back as include-target-changed
 export type WatchRoot = { path: string; recursive: boolean }
