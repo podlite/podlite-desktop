@@ -1,6 +1,8 @@
 // The shell: one window with the interface, the commands the interface asks for, a menu with the standard Edit
 // items and the two preview switches, and the folders watched for the preview. Saving, dialogs, more windows and
 // export come later.
+mod doc;
+mod save;
 mod watch;
 
 use base64::Engine;
@@ -10,7 +12,8 @@ use std::sync::Mutex;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem, Submenu};
 use tauri::webview::NewWindowResponse;
 use tauri::{AppHandle, Emitter, Manager, Url, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
-use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
+use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind, MessageDialogResult};
+use serde::Deserialize;
 use tauri_plugin_opener::OpenerExt;
 
 #[tauri::command]
@@ -116,13 +119,15 @@ fn build_main_window(app: &AppHandle) -> tauri::Result<WebviewWindow> {
     builder.build()
 }
 
-// A document named on the command line, read before the window loads; the interface takes it when it listens
+// A document for the window: named on the command line (read before the window loads, taken when the interface
+// listens) or chosen with Open. offer_id names the bytes read, which the window takes with document_opened.
 #[derive(Serialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
 struct FilePayload {
     content: String,
     file_path: String,
     file_type: &'static str,
+    offer_id: u64,
 }
 
 #[derive(Default)]
@@ -154,14 +159,222 @@ fn file_type(path: &Path) -> &'static str {
     }
 }
 
-fn read_launch_file(path: &Path) -> Result<FilePayload, String> {
-    let content = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
-    Ok(FilePayload { content, file_path: path.to_string_lossy().into_owned(), file_type: file_type(path) })
+fn read_document(docs: &doc::Documents, path: &Path) -> std::io::Result<FilePayload> {
+    let (offer_id, content) = docs.offer(path)?;
+    Ok(FilePayload { content, file_path: path.to_string_lossy().into_owned(), file_type: file_type(path), offer_id })
+}
+
+// why a document cannot be opened, as the Electron app said it: a file kept only online times out
+fn read_error_detail(error: &std::io::Error) -> String {
+    if error.kind() == std::io::ErrorKind::TimedOut {
+        format!("{error}\n\nIf the file is stored online only, download it and open it again.")
+    } else {
+        error.to_string()
+    }
+}
+
+fn file_name(path: &Path) -> String {
+    path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| path.to_string_lossy().into_owned())
+}
+
+// a message as a sheet of the window; without a parent macOS shows a system alert that outlives the app
+fn tell_error(window: &WebviewWindow, message: String, detail: String) {
+    window
+        .app_handle()
+        .dialog()
+        .message(detail)
+        .title(message)
+        .kind(MessageDialogKind::Error)
+        .parent(window)
+        .show(|_| {});
 }
 
 #[tauri::command]
 fn take_files(launch: tauri::State<LaunchFiles>) -> Vec<FilePayload> {
     std::mem::take(&mut *launch.0.lock().unwrap())
+}
+
+#[derive(Serialize, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+struct Opened {
+    generation: u64,
+    version: u64,
+    changed: Option<Changed>,
+}
+
+#[derive(Serialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+struct Changed {
+    content: String,
+    file_path: String,
+    generation: u64,
+    version: u64,
+}
+
+impl From<doc::Change> for Changed {
+    fn from(c: doc::Change) -> Self {
+        Changed { content: c.content, file_path: c.file_path, generation: c.generation, version: c.version }
+    }
+}
+
+// the window shows the offered bytes; a change on disk since they were read comes back in the answer
+#[tauri::command]
+fn document_opened(docs: tauri::State<doc::Documents>, offer_id: u64) -> Result<Opened, String> {
+    let (generation, version, changed) = docs.accept(offer_id)?;
+    Ok(Opened { generation, version, changed: changed.map(Changed::from) })
+}
+
+#[derive(Serialize, Debug, PartialEq)]
+#[serde(tag = "status", rename_all = "camelCase")]
+enum SaveResult {
+    #[serde(rename_all = "camelCase")]
+    Saved { file_path: String, generation: u64, version: u64 },
+    Canceled,
+    Failed { message: String },
+    Stale,
+}
+
+// Saves the window's text and answers how it went: the interface clears its unsaved mark only on Saved. A save asked
+// for a document the window has left writes nothing.
+#[tauri::command]
+async fn save_file(
+    window: WebviewWindow,
+    docs: tauri::State<'_, doc::Documents>,
+    content: String,
+    file_path: String,
+    save_as: bool,
+    generation: u64,
+) -> Result<SaveResult, String> {
+    let target = if file_path.is_empty() || save_as {
+        let mut dialog = window.app_handle().dialog().file().set_parent(&window);
+        if save_as {
+            dialog = dialog.set_title("Save as");
+        }
+        if let Some(name) = Path::new(&file_path).file_name().and_then(|n| n.to_str()) {
+            dialog = dialog.set_file_name(name);
+        }
+        match dialog.blocking_save_file().and_then(|p| p.into_path().ok()) {
+            Some(path) => path,
+            None => return Ok(SaveResult::Canceled),
+        }
+    } else {
+        PathBuf::from(&file_path)
+    };
+    match docs.save(&target, &content, generation) {
+        Ok(Some((written, generation, version))) => {
+            Ok(SaveResult::Saved { file_path: written.to_string_lossy().into_owned(), generation, version })
+        }
+        Ok(None) => Ok(SaveResult::Stale),
+        Err(e) => {
+            eprintln!("podlite: cannot save {}: {e}", target.display());
+            tell_error(&window, format!("Cannot save {}", file_name(&target)), e.to_string());
+            Ok(SaveResult::Failed { message: e.to_string() })
+        }
+    }
+}
+
+#[derive(Deserialize, Debug, Default)]
+#[serde(rename_all = "camelCase")]
+struct MessageBoxOptions {
+    message: String,
+    detail: Option<String>,
+    #[serde(rename = "type")]
+    kind: Option<String>,
+    buttons: Option<Vec<String>>,
+    default_id: Option<usize>,
+    cancel_id: Option<usize>,
+}
+
+// The buttons as shown: the default one first, since AppKit gives the first button Return (a button named Cancel
+// gets Escape by itself); the rest in their order.
+fn display_order(count: usize, default_id: Option<usize>) -> Vec<usize> {
+    let first = default_id.filter(|d| *d < count);
+    first.into_iter().chain((0..count).filter(|i| Some(*i) != first)).collect()
+}
+
+// the index of the pressed button in the interface's own order; a dialog closed without a button is the cancel one
+fn pressed(buttons: &[String], order: &[usize], result: &MessageDialogResult, cancel_id: Option<usize>) -> usize {
+    let closed = cancel_id.unwrap_or(buttons.len().saturating_sub(1));
+    match result {
+        MessageDialogResult::Custom(label) => buttons.iter().position(|b| b == label).unwrap_or(closed),
+        MessageDialogResult::Ok | MessageDialogResult::Yes => order.first().copied().unwrap_or(0),
+        MessageDialogResult::No => order.get(1).copied().unwrap_or(closed),
+        MessageDialogResult::Cancel => closed,
+    }
+}
+
+#[tauri::command]
+async fn show_message_box(window: WebviewWindow, options: MessageBoxOptions) -> serde_json::Value {
+    let buttons = options.buttons.clone().unwrap_or_else(|| vec!["OK".to_string()]);
+    let order = display_order(buttons.len(), options.default_id);
+    let label = |i: usize| buttons[order[i]].clone();
+    let kind = match options.kind.as_deref() {
+        Some("error") => MessageDialogKind::Error,
+        Some("warning") | Some("question") => MessageDialogKind::Warning,
+        _ => MessageDialogKind::Info,
+    };
+    let dialog = window
+        .app_handle()
+        .dialog()
+        .message(options.detail.clone().unwrap_or_default())
+        .title(options.message.clone())
+        .kind(kind)
+        .parent(&window);
+    let dialog = match order.len() {
+        0 | 1 => dialog.buttons(MessageDialogButtons::OkCustom(label(0))),
+        2 => dialog.buttons(MessageDialogButtons::OkCancelCustom(label(0), label(1))),
+        _ => dialog.buttons(MessageDialogButtons::YesNoCancelCustom(label(0), label(1), label(2))),
+    };
+    let result = dialog.blocking_show_with_result();
+    serde_json::json!({ "response": pressed(&buttons, &order, &result, options.cancel_id) })
+}
+
+#[derive(Deserialize, Debug, Default)]
+#[serde(rename_all = "camelCase")]
+struct SaveDialogOptions {
+    default_path: Option<String>,
+    title: Option<String>,
+}
+
+#[tauri::command]
+async fn show_save_dialog(window: WebviewWindow, options: SaveDialogOptions) -> serde_json::Value {
+    let mut dialog = window.app_handle().dialog().file().set_parent(&window);
+    if let Some(title) = &options.title {
+        dialog = dialog.set_title(title);
+    }
+    if let Some(name) = options.default_path.as_deref().and_then(|p| Path::new(p).file_name()).and_then(|n| n.to_str()) {
+        dialog = dialog.set_file_name(name);
+    }
+    match dialog.blocking_save_file().and_then(|p| p.into_path().ok()) {
+        Some(path) => serde_json::json!({ "canceled": false, "filePath": path.to_string_lossy() }),
+        None => serde_json::json!({ "canceled": true }),
+    }
+}
+
+// File → Open: a chosen file goes to the window as the launch document does; a folder, the open document itself or
+// a cancel changes nothing, a file that cannot be read gives a message and leaves the window as it is
+fn open_with_dialog(app: &AppHandle) {
+    let app = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let Some(window) = app.get_webview_window("main") else { return };
+        let Some(path) = app.dialog().file().set_parent(&window).blocking_pick_file().and_then(|p| p.into_path().ok())
+        else {
+            return;
+        };
+        let docs = app.state::<doc::Documents>();
+        if path.is_dir() || save::save_target(&path).ok().is_some_and(|t| Some(t) == docs.path()) {
+            return;
+        }
+        match read_document(&docs, &path) {
+            Ok(file) => {
+                let _ = window.emit("file", file);
+            }
+            Err(e) => {
+                eprintln!("podlite: cannot open {}: {e}", path.display());
+                tell_error(&window, format!("Cannot open {}", file_name(&path)), read_error_detail(&e));
+            }
+        }
+    });
 }
 
 // the media type of a picture or a video by its extension; anything else goes as plain bytes
@@ -258,7 +471,18 @@ fn build_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
             &MenuItem::with_id(app, "view-halfpreview-toggle", "Toggle Half Preview", true, Some("CmdOrCtrl+."))?,
         ],
     )?;
-    Menu::with_items(app, &[&app_menu, &edit, &view])
+    let file = Submenu::with_items(
+        app,
+        "File",
+        true,
+        &[
+            &MenuItem::with_id(app, "file-open", "Open…", true, Some("CmdOrCtrl+O"))?,
+            &PredefinedMenuItem::separator(app)?,
+            &MenuItem::with_id(app, "menu-file-save", "Save", true, Some("CmdOrCtrl+S"))?,
+            &MenuItem::with_id(app, "menu-file-save-as", "Save As…", true, Some("CmdOrCtrl+Shift+S"))?,
+        ],
+    )?;
+    Menu::with_items(app, &[&app_menu, &file, &edit, &view])
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -270,6 +494,9 @@ pub fn run() {
         .menu(|app| build_menu(app))
         // a menu item tells the window the event the interface listens to under the same name
         .on_menu_event(|app, event| {
+            if event.id().as_ref() == "file-open" {
+                return open_with_dialog(app);
+            }
             if let Some(window) = app.get_webview_window("main") {
                 let _ = window.emit(event.id().as_ref(), serde_json::json!({}));
             }
@@ -282,9 +509,17 @@ pub fn run() {
                     let _ = window.emit("include-target-changed", serde_json::json!({ "absPaths": paths }));
                 }
             }));
+            let handle = app.handle().clone();
+            // a change of the open document on disk goes to the window with its generation
+            app.manage(doc::Documents::new(move |change| {
+                if let Some(window) = handle.get_webview_window("main") {
+                    let _ = window.emit("file-changed-on-disk", Changed::from(change));
+                }
+            }));
             let args: Vec<String> = std::env::args().collect();
             let cwd = std::env::current_dir().unwrap_or_default();
-            let launch_error = launch_path(&args, &cwd).and_then(|path| match read_launch_file(&path) {
+            let docs = app.state::<doc::Documents>();
+            let launch_error = launch_path(&args, &cwd).and_then(|path| match read_document(&docs, &path) {
                 Ok(file) => {
                     app.state::<LaunchFiles>().0.lock().unwrap().push(file);
                     None
@@ -314,7 +549,11 @@ pub fn run() {
             exists,
             list_dir,
             watch_includes,
-            take_files
+            take_files,
+            document_opened,
+            save_file,
+            show_message_box,
+            show_save_dialog
         ])
         .run(tauri::generate_context!())
         .expect("error while running the Podlite shell");
@@ -385,11 +624,54 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("notes.md");
         std::fs::write(&path, "# notes").unwrap();
-        let file = read_launch_file(&path).unwrap();
+        let docs = doc::Documents::new(|_| {});
+        let file = read_document(&docs, &path).unwrap();
         assert_eq!(file.content, "# notes");
         assert_eq!(file.file_path, path.to_string_lossy());
         assert_eq!(file.file_type, "markdown");
-        assert!(read_launch_file(&dir.path().join("none.podlite")).is_err());
+        assert!(read_document(&docs, &dir.path().join("none.podlite")).is_err());
+    }
+
+    #[test]
+    fn a_file_kept_online_only_gets_a_hint_and_a_refusal_says_why() {
+        let timed_out = std::io::Error::from(std::io::ErrorKind::TimedOut);
+        assert!(read_error_detail(&timed_out).contains("stored online only"));
+        let denied = std::io::Error::from(std::io::ErrorKind::PermissionDenied);
+        let detail = read_error_detail(&denied);
+        assert!(!detail.contains("online") && detail.contains("ermission"), "{detail}");
+    }
+
+    fn labels(list: &[&str]) -> Vec<String> {
+        list.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn the_default_button_is_shown_first_and_the_answer_is_its_own_index() {
+        // the question about an outside change: Reload, Keep mine; Keep mine is the default and the cancel
+        let buttons = labels(&["Reload", "Keep mine"]);
+        let order = display_order(2, Some(1));
+        assert_eq!(order, vec![1, 0]);
+        assert_eq!(pressed(&buttons, &order, &MessageDialogResult::Custom("Keep mine".into()), Some(1)), 1);
+        assert_eq!(pressed(&buttons, &order, &MessageDialogResult::Custom("Reload".into()), Some(1)), 0);
+        assert_eq!(pressed(&buttons, &order, &MessageDialogResult::Cancel, Some(1)), 1, "closed is Keep mine");
+        // the question about unsaved text: Save, Discard, Cancel
+        let buttons = labels(&["Save", "Discard", "Cancel"]);
+        let order = display_order(3, Some(0));
+        assert_eq!(order, vec![0, 1, 2]);
+        assert_eq!(pressed(&buttons, &order, &MessageDialogResult::Custom("Discard".into()), Some(2)), 1);
+        assert_eq!(pressed(&buttons, &order, &MessageDialogResult::Cancel, Some(2)), 2);
+        assert_eq!(pressed(&labels(&["OK"]), &display_order(1, None), &MessageDialogResult::Cancel, None), 0);
+    }
+
+    #[test]
+    fn a_save_result_names_its_status_for_the_interface() {
+        let saved = SaveResult::Saved { file_path: "/n/a.podlite".into(), generation: 2, version: 3 };
+        assert_eq!(
+            serde_json::to_value(&saved).unwrap(),
+            serde_json::json!({ "status": "saved", "filePath": "/n/a.podlite", "generation": 2, "version": 3 })
+        );
+        assert_eq!(serde_json::to_value(SaveResult::Stale).unwrap(), serde_json::json!({ "status": "stale" }));
+        assert_eq!(serde_json::to_value(SaveResult::Canceled).unwrap(), serde_json::json!({ "status": "canceled" }));
     }
 
     #[test]

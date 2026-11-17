@@ -75,7 +75,7 @@ pub fn changed_paths(batch: &[notify::Result<Event>]) -> Option<Vec<String>> {
 
 // Gathers events until the watcher is quiet, then tells them; ends when the watcher is dropped. A library
 // debouncer was tried first: on macOS it dropped the removal of a folder and the old side of a rename.
-fn tell_quiet_spells(rx: mpsc::Receiver<notify::Result<Event>>, tell: Arc<Tell>) {
+pub(crate) fn tell_quiet_spells(rx: mpsc::Receiver<notify::Result<Event>>, tell: Arc<Tell>) {
     while let Ok(first) = rx.recv() {
         let mut batch = vec![first];
         let ended = loop {
@@ -120,7 +120,7 @@ pub fn cover(
     }
 }
 
-type Tell = Box<dyn Fn(Vec<String>) + Send + Sync>;
+pub(crate) type Tell = Box<dyn Fn(Vec<String>) + Send + Sync>;
 
 pub struct Watching {
     generation: u64,

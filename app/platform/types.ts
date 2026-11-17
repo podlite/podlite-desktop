@@ -21,6 +21,20 @@ export type PdfOptions = {
 
 export type ShellListener<T = unknown> = (event: unknown, payload: T) => void
 
+// how a save went; only 'saved' means the file holds the text. 'stale': the window had left the document meanwhile
+export type SaveResult =
+  | { status: 'saved'; filePath: string; generation: number; version: number }
+  | { status: 'canceled' }
+  | { status: 'failed'; message: string }
+  | { status: 'stale' }
+
+// The open document changed on disk. generation numbers the document the shell held then; version orders the states
+// of that document, saves and changes alike, so a change seen before a save is known to be older than it.
+export type DiskChange = { content: string; filePath: string; generation: number; version: number }
+
+// the window took an offered document: its generation and version, and a change made on disk since the file was read
+export type Opened = { generation: number; version: number; changed?: DiskChange }
+
 // a folder the shell watches for the preview: its changes come back as include-target-changed
 export type WatchRoot = { path: string; recursive: boolean }
 
@@ -29,8 +43,9 @@ export type WatchRoot = { path: string; recursive: boolean }
 export type Platform = {
   on<T>(channel: string, listener: ShellListener<T>): void
   off<T>(channel: string, listener: ShellListener<T>): void
-  saveFile(request: { content: string; filePath: string }): void
-  saveFileAs(request: { content: string }): void
+  // without a path, or with saveAs, the shell asks where; generation is the document the window holds
+  saveFile(request: { content: string; filePath: string; saveAs: boolean; generation: number }): Promise<SaveResult>
+  documentOpened(offerId: number): Promise<Opened>
   setWindowTitle(title: string): void
   openUrl(url: string): void
   showMessageBox(options: MessageBoxOptions): Promise<{ response: number }>

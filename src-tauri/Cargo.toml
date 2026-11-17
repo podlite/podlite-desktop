@@ -18,6 +18,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 base64 = "0.22"
 notify = "=6.1.1"
+libc = "0.2"
 
 [dev-dependencies]
 tempfile = "=3.27.0"
@@ -26,3 +27,6 @@ tempfile = "=3.27.0"
 # control builds for the closed kit: the window built without its navigation guard, or without its new-window guard
 red-nav = []
 red-new-window = []
+# control builds for saving: a save written in place, and a save taken for an outside change
+red-inplace = []
+red-selfwrite = []
