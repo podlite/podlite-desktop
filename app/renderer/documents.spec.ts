@@ -543,6 +543,32 @@ describe('the include store: watching before reading', () => {
     expect(shell.readTextFile).toHaveBeenCalledTimes(2)
   })
 
+  it('a path is not read when the store is disconnected while its folder is being watched', async () => {
+    const h = heldShell()
+    const store = makeIncludeStore(posix, h.shell, () => {})
+    store.connect()
+    store.useDocument('/notes/main.podlite')
+    store.read('/notes/inc.podlite')
+    await settle()
+    store.disconnect()
+    h.watches[0].resolve()
+    await settle()
+    expect(h.shell.readTextFile).not.toHaveBeenCalled()
+    expect(store.pending()).toBe(0)
+  })
+
+  it('a path of the previous document is not read when the document changes while its folder is being watched', async () => {
+    const { store, watches, shell } = await openStore()
+    store.read('/shared/inc.podlite')
+    store.expand('/elsewhere/*.podlite')
+    await settle()
+    store.useDocument('/other/main.podlite')
+    watches.slice(1).forEach(w => w.resolve())
+    await settle()
+    expect(shell.readTextFile).not.toHaveBeenCalled()
+    expect(shell.listDir).not.toHaveBeenCalled()
+  })
+
   it('a missing folder is asked again when a folder above it appears, and again when it appears itself', async () => {
     const { store, watches, lists, send } = await openStore()
     store.expand('/shared/a/b/*.podlite')

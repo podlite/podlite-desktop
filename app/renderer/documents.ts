@@ -160,18 +160,25 @@ export const makeIncludeStore = (paths: Paths, shell: IncludeShell, onChange: ()
     // request numbers go on across documents, and another document clears the caches: an answer for an earlier
     // document or one asked before a change never matches the request that waits now
     const request = ++requests
+    const asked = () => {
+      const now = current()
+      return now?.state === 'waiting' && now.request === request
+    }
     set({ state: 'waiting', request })
     waiting++
     watching
-      .then(fetch)
-      .then(
-        value => ({ state: 'value', value } as Known<T>),
-        () => ({ state: 'error' } as Known<T>),
+      // a request made stale while its folder was being watched is not read at all
+      .then(() =>
+        asked()
+          ? fetch().then(
+              value => ({ state: 'value', value } as Known<T>),
+              () => ({ state: 'error' } as Known<T>),
+            )
+          : undefined,
       )
       .then(known => {
         waiting--
-        const now = current()
-        if (now?.state !== 'waiting' || now.request !== request) return
+        if (!known || !asked()) return
         set(known)
         onChange()
       })
