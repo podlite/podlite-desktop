@@ -6,6 +6,7 @@ mod save;
 mod watch;
 
 use base64::Engine;
+use serde::Deserialize;
 use serde::Serialize;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -13,7 +14,6 @@ use tauri::menu::{Menu, MenuItem, PredefinedMenuItem, Submenu};
 use tauri::webview::NewWindowResponse;
 use tauri::{AppHandle, Emitter, Manager, Url, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind, MessageDialogResult};
-use serde::Deserialize;
 use tauri_plugin_opener::OpenerExt;
 
 #[tauri::command]
@@ -90,7 +90,8 @@ fn is_own_page(url: &Url, dev_url: Option<&Url>) -> bool {
 // request; on_new_window is for the systems that ask for a new window first.
 fn build_main_window(app: &AppHandle) -> tauri::Result<WebviewWindow> {
     let dev_url = if tauri::is_dev() { app.config().build.dev_url.clone() } else { None };
-    let builder = WebviewWindowBuilder::new(app, "main", WebviewUrl::default()).title("podlite").inner_size(1100.0, 800.0);
+    let builder =
+        WebviewWindowBuilder::new(app, "main", WebviewUrl::default()).title("podlite").inner_size(1100.0, 800.0);
     let handle = app.clone();
     let builder = if cfg!(feature = "red-nav") {
         builder
@@ -229,9 +230,16 @@ fn document_opened(docs: tauri::State<doc::Documents>, offer_id: u64) -> Result<
 #[serde(tag = "status", rename_all = "camelCase")]
 enum SaveResult {
     #[serde(rename_all = "camelCase")]
-    Saved { file_path: String, generation: u64, version: u64, watching: bool },
+    Saved {
+        file_path: String,
+        generation: u64,
+        version: u64,
+        watching: bool,
+    },
     Canceled,
-    Failed { message: String },
+    Failed {
+        message: String,
+    },
     Stale,
 }
 
@@ -344,7 +352,8 @@ async fn show_save_dialog(window: WebviewWindow, options: SaveDialogOptions) -> 
     if let Some(title) = &options.title {
         dialog = dialog.set_title(title);
     }
-    if let Some(name) = options.default_path.as_deref().and_then(|p| Path::new(p).file_name()).and_then(|n| n.to_str()) {
+    if let Some(name) = options.default_path.as_deref().and_then(|p| Path::new(p).file_name()).and_then(|n| n.to_str())
+    {
         dialog = dialog.set_file_name(name);
     }
     match dialog.blocking_save_file().and_then(|p| p.into_path().ok()) {
@@ -443,7 +452,11 @@ fn list_dir(path: String) -> Result<Vec<DirEntry>, String> {
 
 // answers after the watcher has taken the roots: a change made after the answer reaches the window
 #[tauri::command]
-fn watch_includes(watch: tauri::State<watch::Watch>, generation: u64, roots: Vec<watch::WatchRoot>) -> Result<(), String> {
+fn watch_includes(
+    watch: tauri::State<watch::Watch>,
+    generation: u64,
+    roots: Vec<watch::WatchRoot>,
+) -> Result<(), String> {
     watch.watch(generation, roots)
 }
 
@@ -607,7 +620,10 @@ mod tests {
         assert_eq!(launch_path(&args(&["podlite", "-psn_0_12345", "a.podlite"]), cwd), Some("/work/a.podlite".into()));
         assert_eq!(launch_path(&args(&["podlite", "--verbose", "/n/b c.md"]), cwd), Some("/n/b c.md".into()));
         assert_eq!(launch_path(&args(&["podlite", "--", "-dash.podlite"]), cwd), Some("/work/-dash.podlite".into()));
-        assert_eq!(launch_path(&args(&["podlite", "docs/a.podlite", "b.podlite"]), cwd), Some("/work/docs/a.podlite".into()));
+        assert_eq!(
+            launch_path(&args(&["podlite", "docs/a.podlite", "b.podlite"]), cwd),
+            Some("/work/docs/a.podlite".into())
+        );
         assert_eq!(launch_path(&args(&["podlite", "--"]), cwd), None);
     }
 
@@ -684,7 +700,10 @@ mod tests {
         assert_eq!(target_of("file:///n/100%25.podlite"), Some(Target::File("/n/100%.podlite".into())));
         assert_eq!(target_of("file:~/x.podlite"), None);
         assert_eq!(target_of("file:b.podlite"), None);
-        assert_eq!(target_of("https://podlite.org/spec#lists"), Some(Target::Web("https://podlite.org/spec#lists".into())));
+        assert_eq!(
+            target_of("https://podlite.org/spec#lists"),
+            Some(Target::Web("https://podlite.org/spec#lists".into()))
+        );
         assert_eq!(target_of("mailto:a@b.c"), Some(Target::Web("mailto:a@b.c".into())));
     }
 

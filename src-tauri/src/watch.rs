@@ -163,8 +163,9 @@ impl Watch {
         }
         let Watching { watcher, watched, .. } = &mut *state;
         let watcher = watcher.as_mut().ok_or("no watcher for this generation")?;
-        let mut install =
-            |path: &Path, mode: RecursiveMode| watcher.watch(path, mode).map_err(|e| format!("{}: {e}", path.display()));
+        let mut install = |path: &Path, mode: RecursiveMode| {
+            watcher.watch(path, mode).map_err(|e| format!("{}: {e}", path.display()))
+        };
         for root in roots {
             cover(watched, &root, &mut install)?;
         }
