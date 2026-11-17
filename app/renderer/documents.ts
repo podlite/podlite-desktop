@@ -170,10 +170,13 @@ export const makeIncludeStore = (paths: Paths, shell: IncludeShell, onChange: ()
       // a request made stale while its folder was being watched is not read at all
       .then(() =>
         asked()
-          ? fetch().then(
-              value => ({ state: 'value', value } as Known<T>),
-              () => ({ state: 'error' } as Known<T>),
-            )
+          ? // a shell call that throws instead of rejecting is a failed read too
+            Promise.resolve()
+              .then(fetch)
+              .then(
+                value => ({ state: 'value', value } as Known<T>),
+                () => ({ state: 'error' } as Known<T>),
+              )
           : undefined,
       )
       .then(known => {
