@@ -35,7 +35,7 @@ import { setPlatform, getPaths } from '../platform'
 import { fakePlatform } from '../../../t/fake-platform'
 import { notDrawn } from '../utils/wait-drawn'
 import { makeImageResolver } from '../utils/image-src'
-import { makeIncludeReader, makeExpandPaths } from '../documents'
+import { makeIncludeStore } from '../documents'
 
 // MathJax is found already loaded, so the formula module never reaches for its CDN address
 ;(window as any).MathJax = {
@@ -56,15 +56,15 @@ const real = (virtual: string) => path.join(CORPUS, path.relative(ROOT, virtual)
 
 // the corpus under a made-up root: the goldens hold no path of this machine
 const corpusPlatform = fakePlatform({
-  readTextFile: p => fs.readFileSync(real(p), 'utf8'),
-  modifiedTime: p => fs.statSync(real(p)).mtimeMs,
-  exists: p => fs.existsSync(real(p)),
-  listDir: p =>
+  readTextFile: async p => fs.readFileSync(real(p), 'utf8'),
+  exists: async p => fs.existsSync(real(p)),
+  listDir: async p =>
     fs.readdirSync(real(p), { withFileTypes: true }).map(e => ({
       name: e.name,
       isDirectory: e.isDirectory(),
       isFile: e.isFile(),
     })),
+  watchIncludes: () => Promise.resolve(),
   readMediaAsDataUrl: p =>
     Promise.resolve(
       fs.existsSync(real(p)) ? `data:image/png;base64,${fs.readFileSync(real(p)).toString('base64')}` : null,
@@ -125,18 +125,35 @@ describe.each(manifest.map(e => [e.doc, e] as [string, Entry]))('corpus %s', (do
   ])('%s: signs, nothing left to draw, golden', async (mode, skipLines) => {
     const root = document.body.appendChild(document.createElement('div'))
     const images = makeImageResolver(p => corpusPlatform.readMediaAsDataUrl(p))
-    const includeReader = makeIncludeReader(getPaths(), corpusPlatform, new Map())
-    const expandPaths = makeExpandPaths(getPaths(), corpusPlatform, new Map())
-    try {
+    // the preview draws again after each include answer, as the window does
+    const draw = () =>
       ReactDOM.render(
-        <div>{onConvertSource(text, file, skipLines, includeReader, expandPaths, images).result}</div>,
+        <div>
+          {
+            onConvertSource(
+              text,
+              file,
+              skipLines,
+              (p, base) => includes.read(p, base),
+              (p, base) => includes.expand(p, base),
+              images,
+            ).result
+          }
+        </div>,
         root,
       )
-      await drain(() => notDrawn(root, images.pending).length === 0)
+    const includes = makeIncludeStore(getPaths(), corpusPlatform, draw)
+    includes.connect()
+    includes.useDocument(file)
+    try {
+      draw()
+      await drain(() => includes.pending() === 0 && notDrawn(root, images.pending).length === 0)
+      expect(includes.pending()).toBe(0)
       expect(notDrawn(root, images.pending)).toEqual([])
       expect(unmet(root, root.textContent || '', [...entry.signs, ...(entry.preview || [])])).toEqual([])
       compareWithGolden(`${doc}.${mode}.html`, root.innerHTML)
     } finally {
+      includes.disconnect()
       ReactDOM.unmountComponentAtNode(root)
       root.remove()
     }

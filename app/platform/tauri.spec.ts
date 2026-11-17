@@ -118,20 +118,145 @@ describe('the Tauri platform layer', () => {
 
   // what each call does while the shell cannot do it yet
   it.each([
-    ['readTextFile', 'throws', (p: any) => p.readTextFile('/a')],
-    ['writeTextFile', 'throws', (p: any) => p.writeTextFile('/a', 'x')],
-    ['writeBinaryFile', 'throws', (p: any) => p.writeBinaryFile('/a', new Uint8Array())],
-    ['modifiedTime', 'throws', (p: any) => p.modifiedTime('/a')],
-    ['makeDir', 'throws', (p: any) => p.makeDir('/a')],
-  ])('%s %s with a message naming it', (name, _kind, call) => {
+    ['writeTextFile', (p: any) => p.writeTextFile('/a', 'x')],
+    ['writeBinaryFile', (p: any) => p.writeBinaryFile('/a', new Uint8Array())],
+    ['makeDir', (p: any) => p.makeDir('/a')],
+  ])('%s is refused with a message naming it', async (name, call) => {
     const platform = createTauriPlatform(fakeTauri().api, start)
-    expect(() => call(platform)).toThrow(`${name}: not in the Tauri shell yet`)
+    await expect(call(platform)).rejects.toThrow(`${name}: not in the Tauri shell yet`)
+  })
+
+  it('reading a file and a folder go to the shell commands', async () => {
+    const entries = [{ name: 'a.podlite', isDirectory: false, isFile: true }]
+    const t = fakeTauri({ read_text: '=para x', list_dir: entries, exists: true })
+    const platform = createTauriPlatform(t.api, start)
+    expect(await platform.readTextFile('/n/a.podlite')).toBe('=para x')
+    expect(t.api.invoke).toHaveBeenCalledWith('read_text', { path: '/n/a.podlite' })
+    expect(await platform.listDir('/n')).toEqual(entries)
+    expect(t.api.invoke).toHaveBeenCalledWith('list_dir', { path: '/n' })
+    expect(await platform.exists('/n/a.podlite')).toBe(true)
+    await expect(createTauriPlatform(fakeTauri().api, start).readTextFile('/x')).rejects.toThrow('no read_text')
+  })
+
+  it('a watch waits until the change channel is heard, then asks the shell', async () => {
+    const t = fakeTauri({ watch_includes: null })
+    const platform = createTauriPlatform(t.api, start)
+    platform.on('include-target-changed', () => {})
+    let done = false
+    const watching = platform.watchIncludes(1, [{ path: '/n', recursive: true }]).then(() => (done = true))
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(t.api.invoke).not.toHaveBeenCalledWith('watch_includes', expect.anything())
+    expect(done).toBe(false)
+    await t.answerListens()
+    await watching
+    expect(t.api.invoke).toHaveBeenCalledWith('watch_includes', {
+      generation: 1,
+      roots: [{ path: '/n', recursive: true }],
+    })
+  })
+
+  // a Tauri whose take_files waits until the test answers it
+  const heldFiles = () => {
+    const t = fakeTauri()
+    const asks: Array<(files: unknown[]) => void> = []
+    t.api.invoke = vi.fn((command: string) =>
+      command === 'take_files'
+        ? new Promise(resolve => asks.push(resolve))
+        : Promise.reject(new Error(`no ${command}`)),
+    ) as TauriApi['invoke']
+    return { ...t, asks }
+  }
+  const flush = async () => {
+    for (let round = 0; round < 10; round++) await Promise.resolve()
+  }
+  const doc = { content: '=para x', filePath: '/n/a.podlite', fileType: 'podlite' }
+
+  it('the launch document goes to the listener subscribed when it comes, after the one that asked has gone', async () => {
+    const t = heldFiles()
+    const platform = createTauriPlatform(t.api, start)
+    const a = vi.fn()
+    const b = vi.fn()
+    platform.on('file', a)
+    await flush()
+    platform.off('file', a)
+    t.asks[0]([doc])
+    await flush()
+    expect(a).not.toHaveBeenCalled()
+    platform.on('file', b)
+    await flush()
+    t.asks[1]([])
+    await flush()
+    expect(a).not.toHaveBeenCalled()
+    expect(b.mock.calls).toEqual([[{}, doc]])
+  })
+
+  it('the launch document goes once to the newer of two overlapping listeners', async () => {
+    const t = heldFiles()
+    const platform = createTauriPlatform(t.api, start)
+    const a = vi.fn()
+    const b = vi.fn()
+    platform.on('file', a)
+    await flush()
+    platform.on('file', b)
+    platform.off('file', a)
+    t.asks[0]([doc])
+    await flush()
+    t.asks[1]([])
+    await flush()
+    expect(a).not.toHaveBeenCalled()
+    expect(b.mock.calls).toEqual([[{}, doc]])
+  })
+
+  it('while two listeners are subscribed the newer one takes the document', async () => {
+    const t = heldFiles()
+    const platform = createTauriPlatform(t.api, start)
+    const a = vi.fn()
+    const b = vi.fn()
+    platform.on('file', a)
+    platform.on('file', b)
+    await flush()
+    t.asks[0]([doc])
+    await flush()
+    expect(a).not.toHaveBeenCalled()
+    expect(b).toHaveBeenCalledTimes(1)
+  })
+
+  it('subscribing again after the document came does not bring it again', async () => {
+    const t = heldFiles()
+    const platform = createTauriPlatform(t.api, start)
+    const a = vi.fn()
+    platform.on('file', a)
+    await flush()
+    t.asks[0]([doc])
+    await flush()
+    platform.off('file', a)
+    platform.on('file', a)
+    await flush()
+    t.asks[1]([])
+    await flush()
+    expect(a).toHaveBeenCalledTimes(1)
+  })
+
+  it('asks one at a time', async () => {
+    const t = heldFiles()
+    const platform = createTauriPlatform(t.api, start)
+    platform.on('file', vi.fn())
+    platform.on('file', vi.fn())
+    await flush()
+    expect(t.asks).toHaveLength(1)
+    t.asks[0]([])
+    await flush()
+    expect(t.asks).toHaveLength(2)
+  })
+
+  it('a watch the shell refuses is rejected', async () => {
+    const platform = createTauriPlatform(fakeTauri().api, start)
+    await expect(platform.watchIncludes(2, [])).rejects.toThrow('no watch_includes')
   })
 
   it('the answers that need no shell', async () => {
     const platform = createTauriPlatform(fakeTauri().api, start)
-    expect(platform.exists('/a')).toBe(false)
-    expect(platform.listDir('/a')).toEqual([])
     expect(platform.homeDir()).toBe('/home/user')
     expect(platform.cwd()).toBe('/work')
     expect(platform.driveCwd('C:')).toBeUndefined()

@@ -18,16 +18,12 @@ export const fakePlatform = (overrides: Partial<Platform> = {}): Platform => ({
   cwd: () => '/work',
   driveCwd: () => undefined,
   pathForFile: () => undefined,
-  readTextFile: () => {
-    throw new Error('no file')
-  },
-  writeTextFile: vi.fn(),
-  writeBinaryFile: vi.fn(),
-  modifiedTime: () => {
-    throw new Error('no file')
-  },
-  exists: () => false,
-  makeDir: vi.fn(),
-  listDir: () => [],
+  readTextFile: () => Promise.reject(new Error('no file')),
+  writeTextFile: vi.fn(() => Promise.resolve()),
+  writeBinaryFile: vi.fn(() => Promise.resolve()),
+  exists: () => Promise.resolve(false),
+  makeDir: vi.fn(() => Promise.resolve()),
+  listDir: () => Promise.resolve([]),
+  watchIncludes: vi.fn(() => Promise.resolve()),
   ...overrides,
 })

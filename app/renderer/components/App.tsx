@@ -31,17 +31,10 @@ import '@podlite/editor-react/lib/Editor.css'
 
 import * as ReactDOM from 'react-dom'
 import { waitDrawn } from '../utils/wait-drawn'
+import { editorLinkToOpen, interceptPreviewLinks } from '../links'
 import { ImageResolver, makeImageResolver } from '../utils/image-src'
 import { getPaths, getPlatform } from '../platform'
-import {
-  IncludeCache,
-  onIncludeTargetChanged,
-  makeExpandPaths,
-  makeIncludeReader,
-  pathToOpen,
-  resolveFileLink,
-  saveAsset as saveAssetFile,
-} from '../documents'
+import { IncludeStore, makeIncludeStore, pathToOpen, resolveFileLink, saveAsset as saveAssetFile } from '../documents'
 
 // a node may be a bare string, and not every block carries a location
 const lineOf = (node: PodNode): number | undefined =>
@@ -63,8 +56,9 @@ const wrapFunction: WrapElement = (node, children) => {
 
 const wrapFunctionNoLines: WrapElement = (_node, children) => <>{children}</>
 
-type IncludeReader = (path: string, baseDir?: string) => string | null
-type ExpandPaths = (pattern: string, baseDir?: string) => string[]
+// undefined: asked and not answered yet (the include waits); null: the file cannot be read
+type IncludeReader = (path: string, baseDir?: string) => string | null | undefined
+type ExpandPaths = (pattern: string, baseDir?: string) => string[] | undefined
 
 // a local picture is read by the shell into a data URL
 const readMedia = (path: string): Promise<string | null> => getPlatform().readMediaAsDataUrl(path)
@@ -429,7 +423,9 @@ const App = () => {
       })
       if (!canceled && filePath1) {
         const html = await prepareHTML(textRef.current, filePath)
-        getPlatform().writeTextFile(filePath1, html)
+        await getPlatform()
+          .writeTextFile(filePath1, html)
+          .catch(error => console.error('Error writing HTML:', error))
       }
     }
     getPlatform().on('exportHtml', exportToHtml)
@@ -445,13 +441,24 @@ const App = () => {
         buttonLabel: 'Export',
       })
       if (!canceled && filePath1) {
-        const pdf = await preparePDF(textRef.current, filePath)
-        getPlatform().writeBinaryFile(filePath1, pdf)
+        const pdf = await preparePDF(textRef.current, filePath).catch(() => null)
+        if (pdf)
+          await getPlatform()
+            .writeBinaryFile(filePath1, pdf)
+            .catch(error => console.error('Error writing PDF:', error))
       }
     }
     getPlatform().on('exportPdf', exportPdf)
     return () => getPlatform().off('exportPdf', exportPdf)
   }, [])
+
+  // A link clicked in the preview opens outside, and the window keeps its page. A control build of the
+  // acceptance kit leaves links to the shell's own guard, to show that guard works by itself.
+  useEffect(
+    () =>
+      import.meta.env.VITE_PODLITE_SHELL_LINKS ? undefined : interceptPreviewLinks(url => getPlatform().openUrl(url)),
+    [],
+  )
 
   // desktop section - start
   useEffect(() => {
@@ -549,74 +556,37 @@ const App = () => {
     }
   }, [])
 
-  // Cache for resolved =include sources, keyed by absolute path. Each entry
-  // stores the source text and the mtime observed when read. On every
-  // resolution we stat the file: if mtime is unchanged we serve from cache,
-  // otherwise we re-read. fs.statSync is fast enough for per-render checks
-  // and saves the larger cost of re-parsing the included document.
-  const includeCacheRef = React.useRef<IncludeCache>(new Map())
-  // Cache for glob expansion results, keyed by `baseDir|pattern`. Walking
-  // the filesystem is the slowest step in =include resolution; the same
-  // glob is otherwise re-evaluated on every preview re-render (parent
-  // state changes, scroll, etc.), which stalls the initial load. Cache
-  // is cleared on file open and on watcher events so newly created or
-  // deleted files are picked up.
-  const expandCacheRef = React.useRef<Map<string, string[]>>(new Map())
-  const [includeChangeVersion, setIncludeChangeVersion] = useState(0)
-
-  // Clear caches whenever the active file changes. Stale entries from a
-  // previous document should not bleed into the new one.
+  // What the preview knows of included files; it asks the shell and draws again when an answer or a change on
+  // disk comes. Made on the first render, which touches nothing; it hears the shell from the effect below.
+  const [includeVersion, setIncludeVersion] = useState(0)
+  const includeStoreRef = React.useRef<IncludeStore>()
+  if (!includeStoreRef.current) {
+    includeStoreRef.current = makeIncludeStore(getPaths(), getPlatform(), () => setIncludeVersion(v => v + 1))
+  }
+  const includeStore = includeStoreRef.current
   React.useEffect(() => {
-    includeCacheRef.current.clear()
-    expandCacheRef.current.clear()
-  }, [filePath])
+    includeStore.connect()
+    return () => includeStore.disconnect()
+  }, [includeStore])
 
-  // Listen for filesystem changes to files referenced by =include. The
-  // main process emits this event from the recursive directory watcher
-  // around the active document.
-  //
-  // Only Podlite-shaped files (`.podlite`, `.pod6`, `.md`) can become
-  // include targets, so non-text changes don't trigger preview rerenders.
-  // We invalidate the matching cache entry (defensive: any path whose
-  // resolved absolute form equals the event's absPath) and always bump
-  // the version when an applicable file changes — `includeReader` then
-  // re-stat's during the render and serves the cached source if mtime
-  // is unchanged, so the cost of a forced re-render is one stat per
-  // active include.
-  React.useEffect(() => {
-    const handler = (_evt: unknown, payload: { absPath?: string } | undefined) => {
-      const absPath = payload?.absPath
-      if (!absPath) return
-      if (!onIncludeTargetChanged(getPaths(), includeCacheRef.current, expandCacheRef.current, absPath)) return
-      // Bump the version unconditionally: a file that previously had no
-      // cache entry (e.g. a brand-new file matching a glob pattern) won't
-      // be picked up unless we re-render. The mtime check inside
-      // includeReader keeps the cost of forced re-renders to one stat
-      // per active include.
-      setIncludeChangeVersion(v => v + 1)
-    }
-    getPlatform().on('include-target-changed', handler)
-    return () => {
-      getPlatform().off('include-target-changed', handler)
-    }
-  }, [])
-
-  const includeReader: IncludeReader = React.useMemo(
-    () => makeIncludeReader(getPaths(), getPlatform(), includeCacheRef.current),
-    [],
-  )
-
-  const expandPaths: ExpandPaths = React.useMemo(
-    () => makeExpandPaths(getPaths(), getPlatform(), expandCacheRef.current),
-    [],
-  )
+  const includeReader: IncludeReader = React.useMemo(() => (path, baseDir) => includeStore.read(path, baseDir), [
+    includeStore,
+  ])
+  const expandPaths: ExpandPaths = React.useMemo(() => (pattern, baseDir) => includeStore.expand(pattern, baseDir), [
+    includeStore,
+  ])
 
   // one resolver per document: the pictures keep their resolver between edits, so they are not read
   // again and do not blink on every key
   const previewImages = React.useMemo(() => makeImageResolver(readMedia), [filePath])
-  const onConvertSourceComponent = (text: string) => {
-    return onConvertSource(text, filePath, false, includeReader, expandPaths, previewImages)
-  }
+  // a new converter after every include answer: the editor draws the preview again when its converter changes
+  const onConvertSourceComponent = React.useCallback(
+    (text: string) => {
+      includeStore.useDocument(filePath)
+      return onConvertSource(text, filePath, false, includeReader, expandPaths, previewImages)
+    },
+    [filePath, includeStore, includeReader, expandPaths, previewImages, includeVersion],
+  )
 
   const saveAsset: SaveAssetCallback = React.useCallback(
     (file, source) => saveAssetFile(getPaths(), getPlatform(), file, source, filePathRef.current, new Date()),
@@ -631,19 +601,9 @@ const App = () => {
         updateTextFromEditor(content)
         if (!isTextChanged) setTextChanged(true)
       }}
-      onOpenLink={(url: string) => {
-        console.log(url)
-
-        let processedUrl = url
-        // If URL contains |, use all text after |
-        if (url.includes('|')) {
-          processedUrl = url.split('|').slice(1).join('|').trim()
-        }
-
-        // a relative file: link opens next to the document; ~ is not expanded here
-        processedUrl = resolveFileLink(getPaths(), processedUrl, filePath, null)
-        getPlatform().openUrl(processedUrl)
-      }}
+      onOpenLink={(url: string) =>
+        getPlatform().openUrl(editorLinkToOpen(getPaths(), url, filePath, getPlatform().homeDir()))
+      }
       makePreviewComponent={onConvertSourceComponent}
       value={text}
       enablePreview={isPreviewMode || isHalfPreviewMode}
