@@ -19,6 +19,7 @@ serde_json = "1"
 base64 = "0.22"
 notify = "=6.1.1"
 libc = "0.2"
+sha2 = "0.10"
 
 [dev-dependencies]
 tempfile = "=3.27.0"
@@ -30,3 +31,9 @@ red-new-window = []
 # control builds for saving: a save written in place, and a save taken for an outside change
 red-inplace = []
 red-selfwrite = []
+# control builds for the session: the import mark is not written; the session is not written at quit; a slow background writer
+red-import-mark = []
+red-exit = []
+slow-writer = []
+# control build for the session: changes are not handed to the background writer (only the last version at quit is written)
+red-background = []

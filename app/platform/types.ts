@@ -47,6 +47,10 @@ export type Platform = {
   // without a path, or with saveAs, the shell asks where; generation is the document the window holds
   saveFile(request: { content: string; filePath: string; saveAs: boolean; generation: number }): Promise<SaveResult>
   documentOpened(offerId: number): Promise<Opened>
+  // the window did not take an offered document (Cancel, a failed save): the file is free for another window
+  documentDeclined(offerId: number): void
+  // what the window's editor shows now, for the session; generation is the document it shows it for
+  sessionState(snapshot: { generation: number; seq: number; editorState: unknown }): void
   setWindowTitle(title: string): void
   openUrl(url: string): void
   showMessageBox(options: MessageBoxOptions): Promise<{ response: number }>

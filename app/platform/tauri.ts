@@ -74,6 +74,12 @@ export const createTauriPlatform = (api: TauriApi, start: TauriStart): Platform 
       entry.unlisten?.()
     },
     saveFile: request => api.invoke<SaveResult>('save_file', request),
+    documentDeclined: offerId => {
+      api.invoke('document_declined', { offerId }).catch(() => console.warn(notYet('documentDeclined')))
+    },
+    sessionState: snapshot => {
+      api.invoke('session_state', snapshot).catch(() => console.warn(notYet('sessionState')))
+    },
     // the shell starts watching the document now: the window must already hear what it sends
     documentOpened: async offerId => {
       await Promise.all(Array.from(unconfirmed.get('file-changed-on-disk') ?? []))
@@ -127,11 +133,13 @@ export const startTauriPlatform = async (api?: TauriApi): Promise<void> => {
   const tauri: TauriApi =
     api ??
     (await (async () => {
-      const [{ invoke }, { listen }] = await Promise.all([
+      // events are heard by this window only: the shell sends each to the window it is for
+      const [{ invoke }, { getCurrentWebviewWindow }] = await Promise.all([
         import('@tauri-apps/api/core'),
-        import('@tauri-apps/api/event'),
+        import('@tauri-apps/api/webviewWindow'),
       ])
-      return { invoke, listen } as TauriApi
+      const window = getCurrentWebviewWindow()
+      return { invoke, listen: (event, handler) => window.listen(event, handler) } as TauriApi
     })())
   const [homeDir, cwd] = await Promise.all([tauri.invoke<string>('home_dir'), tauri.invoke<string>('cwd')])
   setPlatform(createTauriPlatform(tauri, { homeDir, cwd, pathKind: pathKindOf(navigator.userAgent) }))

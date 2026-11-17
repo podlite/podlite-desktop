@@ -248,6 +248,44 @@ describe('the window document: saving and taking files', () => {
     }
   })
 
+  it('an offer not taken is given back to the shell: Cancel, and a save that fails', async () => {
+    const documentDeclined = vi.fn()
+    const w = await mountWindow({ documentDeclined })
+    try {
+      await w.send('file', offer('first', '/n/a.podlite', 1))
+      await settle()
+      await w.type(' unsaved')
+      w.platform.showMessageBox = vi.fn(() => Promise.resolve({ response: 2 }))
+      await w.send('file', offer('second', '/n/b.podlite', 2))
+      await settle()
+      w.platform.showMessageBox = vi.fn(() => Promise.resolve({ response: 0 }))
+      w.platform.saveFile = vi.fn(() => Promise.resolve({ status: 'canceled' as const })) as any
+      await w.send('file', offer('third', '/n/c.podlite', 3))
+      await settle()
+      expect(documentDeclined.mock.calls).toEqual([[2], [3]])
+    } finally {
+      w.unmount()
+    }
+  })
+
+  it.each([
+    ['a kept false mode beats the setting', { isPreviewMode: false, isHalfPreviewMode: false }, true, 'editor'],
+    ['a kept half preview with the setting off', { isHalfPreviewMode: true }, false, 'half'],
+    ['no kept mode takes the setting', { cursorOffset: 2 }, true, 'full'],
+  ])('the view mode of a document taken: %s', async (_name, editorState, openInPreview, mode) => {
+    const w = await mountWindow()
+    try {
+      await w.send('file', { ...offer('=head1 Mode', '/n/m.podlite', 1), editorState, openInPreview })
+      await settle()
+      const width = (document.querySelector('.podlite-editor-content') as HTMLElement | null)?.innerHTML ?? ''
+      const preview = document.querySelector('[data-full-preview]')
+      const shown = !preview ? 'editor' : preview.getAttribute('data-full-preview') === 'true' ? 'full' : 'half'
+      expect([shown, width.length > 0]).toEqual([mode, true])
+    } finally {
+      w.unmount()
+    }
+  })
+
   it('Cancel in the question about unsaved text takes nothing', async () => {
     const documentOpened = vi.fn(() => Promise.resolve({ generation: 1, version: 0 }))
     const w = await mountWindow({ documentOpened })

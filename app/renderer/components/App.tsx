@@ -33,6 +33,8 @@ import * as ReactDOM from 'react-dom'
 import { waitDrawn } from '../utils/wait-drawn'
 import { editorLinkToOpen, interceptPreviewLinks } from '../links'
 import { DocumentSession, makeDocumentSession } from '../document-session'
+import { EditorSnapshot, makeSnapshotSender } from '../session-snapshot'
+import { windowTitle } from '../title'
 import { DiskChange } from '../../platform/types'
 import { ImageResolver, makeImageResolver } from '../utils/image-src'
 import { getPaths, getPlatform } from '../platform'
@@ -346,6 +348,15 @@ const App = () => {
   }, [])
   isPreviewModeRef.current = isPreviewMode
   isHalfPreviewModeRef.current = isHalfPreviewMode
+  // what the editor shows goes to the shell for the session, with the document it shows it for
+  const snapshotRef = React.useRef<ReturnType<typeof makeSnapshotSender>>()
+  if (!snapshotRef.current) snapshotRef.current = makeSnapshotSender(getPlatform())
+  const snapshots = snapshotRef.current
+  const currentSnapshot = (): EditorSnapshot => ({
+    ...editorStateRef.current,
+    isPreviewMode: isPreviewModeRef.current,
+    isHalfPreviewMode: isHalfPreviewModeRef.current,
+  })
   const setEditorState = React.useCallback(
     (state: EditorSessionState) => {
       editorStateRef.current = state
@@ -354,6 +365,7 @@ const App = () => {
         isPreviewMode,
         isHalfPreviewMode,
       }
+      snapshots.changed(currentSnapshot(), sessionRef.current?.generation() ?? 0)
     },
     [isPreviewMode, isHalfPreviewMode],
   )
@@ -370,9 +382,31 @@ const App = () => {
   }, [isTextChanged, filePath, isPreviewMode, isHalfPreviewMode])
 
   useEffect(() => {
-    const fileName = filePath ? getPaths().stem(filePath) : filePath
-    getPlatform().setWindowTitle(`${fileName || '[new]'}${isTextChanged ? ' *' : ''}`)
+    getPlatform().setWindowTitle(windowTitle(getPaths(), filePath, isTextChanged))
   }, [isTextChanged, filePath])
+
+  // a change of the view mode is part of what the session keeps
+  const firstModes = React.useRef(true)
+  useEffect(() => {
+    if (firstModes.current) {
+      firstModes.current = false
+      return
+    }
+    snapshots.changed(currentSnapshot(), sessionRef.current?.generation() ?? 0)
+  }, [isPreviewMode, isHalfPreviewMode])
+
+  // The editor tells its state only after a quiet spell, which steady scrolling keeps putting off; the window reads
+  // the scroll itself, and the sender sends it at least once a second.
+  useEffect(() => {
+    const scroller = editorComponentRef.current?.editor?.current?.view?.scrollDOM as HTMLElement | undefined
+    if (!scroller) return
+    const onScroll = () => {
+      editorStateRef.current = { ...editorStateRef.current, scrollTop: scroller.scrollTop }
+      snapshots.changed(currentSnapshot(), sessionRef.current?.generation() ?? 0)
+    }
+    scroller.addEventListener('scroll', onScroll, { passive: true })
+    return () => scroller.removeEventListener('scroll', onScroll)
+  })
 
   // A file's text goes in as the file's own, not as an edit. CodeMirror shows the text with LF; the window keeps the
   // string as read, so a CRLF file is saved as it came until it is edited. The editor's view is changed directly, so
@@ -418,12 +452,15 @@ const App = () => {
 
   // hot keys
   useEffect(() => {
-    // an untitled document is saved too: the shell asks where
+    // an untitled document is saved too: the shell asks where. Whatever the save ends with, the editor state goes to
+    // the shell anew, for the generation it ended with
     const saveFileAction = () => {
-      session.save(false)
+      snapshots.drop()
+      session.save(false).finally(() => snapshots.resend(currentSnapshot(), session.generation()))
     }
     const saveFileAsAction = () => {
-      session.save(true)
+      snapshots.drop()
+      session.save(true).finally(() => snapshots.resend(currentSnapshot(), session.generation()))
     }
     const togglePreviewMode = e => {
       Object.hasOwnProperty.call(e, 'preventDefault') && e.preventDefault()
@@ -505,8 +542,10 @@ const App = () => {
       _,
       { content, filePath: newFilePath, fileType: newFileType, editorState: savedEditorState, openInPreview, offerId },
     ) => {
+      // an offer the window does not take is given back, so the file is free for another window
+      const decline = () => offerId !== undefined && getPlatform().documentDeclined(offerId)
       try {
-        if (newFilePath && newFilePath === filePathRef.current) return
+        if (newFilePath && newFilePath === filePathRef.current) return decline()
         if (isTextChangedRef.current) {
           const { response } = await getPlatform().showMessageBox({
             type: 'warning',
@@ -516,12 +555,13 @@ const App = () => {
             message: 'The current file has unsaved changes.',
             detail: 'Do you want to save it before opening the new file?',
           })
-          if (response === 2) return
+          if (response === 2) return decline()
           if (response === 0) {
             const saved = await session.save(false)
-            if (saved.status !== 'saved' || isTextChangedRef.current) return
+            if (saved.status !== 'saved' || isTextChangedRef.current) return decline()
           }
         }
+        snapshots.drop()
         await session.take(offerId, () => {
           setPath(newFilePath)
           setFileType(newFileType || 'podlite')
@@ -531,8 +571,10 @@ const App = () => {
           setPreviewMode(false)
           setHalfPreviewMode(false)
 
-          // Restore view mode: per-file saved → openInPreview setting → editor
-          if (savedEditorState && (savedEditorState.isPreviewMode || savedEditorState.isHalfPreviewMode)) {
+          // The view mode the window had, when it was kept (a kept false counts too); else the setting «Open Files
+          // in Preview»
+          const kept = (key: string) => !!savedEditorState && key in savedEditorState
+          if (kept('isPreviewMode') || kept('isHalfPreviewMode')) {
             if (savedEditorState.isPreviewMode) setPreviewMode(true)
             if (savedEditorState.isHalfPreviewMode) setHalfPreviewMode(true)
           } else if (openInPreview && newFilePath) {
@@ -543,6 +585,9 @@ const App = () => {
       } catch (error) {
         // the window keeps its text: nothing is loaded over it on a failure
         console.error('Error in handlerContent:', error)
+        decline()
+      } finally {
+        snapshots.resend(currentSnapshot(), session.generation())
       }
     }
     getPlatform().on('file', handlerContent)

@@ -300,6 +300,19 @@ describe('the Tauri platform layer', () => {
     expect(await none.showSaveDialog({})).toEqual({ canceled: true })
   })
 
+  it('a declined offer and a session snapshot go to the shell commands', async () => {
+    const t = fakeTauri({ document_declined: null, session_state: true })
+    const platform = createTauriPlatform(t.api, start)
+    platform.documentDeclined(4)
+    platform.sessionState({ generation: 2, seq: 7, editorState: { cursorOffset: 3 } })
+    expect(t.api.invoke).toHaveBeenCalledWith('document_declined', { offerId: 4 })
+    expect(t.api.invoke).toHaveBeenCalledWith('session_state', {
+      generation: 2,
+      seq: 7,
+      editorState: { cursorOffset: 3 },
+    })
+  })
+
   it('a watch the shell refuses is rejected', async () => {
     const platform = createTauriPlatform(fakeTauri().api, start)
     await expect(platform.watchIncludes(2, [])).rejects.toThrow('no watch_includes')
