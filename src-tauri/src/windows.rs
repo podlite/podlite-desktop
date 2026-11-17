@@ -350,9 +350,6 @@ fn make_window(
     file: Option<&Path>,
 ) -> tauri::Result<String> {
     let shell = app.state::<Arc<Shell>>();
-    if shell.registry.lock().unwrap().quitting() {
-        return Ok(label);
-    }
     let to = label.clone();
     let handle = app.clone();
     let docs = Arc::new(doc::Documents::new(move |change| {
@@ -368,21 +365,43 @@ fn make_window(
         .unwrap_or_default();
     // the kept editor state stands for the window until its editor tells a newer one
     let snapshot = entry.and_then(|e| e.editor_state.clone()).map(|state| Snapshot { generation: 0, seq: 0, state });
-    shell
-        .windows
-        .lock()
-        .unwrap()
-        .insert(label.clone(), OneWindow { docs, watch, launch: Vec::new(), snapshot, geometry });
-    shell.registry.lock().unwrap().add(&label);
+    {
+        // Quit and a new window cannot cross: under the registry's lock either the window is in before the last
+        // session is taken, or the app is quitting and no window is made (locks: registry, then windows)
+        let mut registry = shell.registry.lock().unwrap();
+        if registry.quitting() {
+            return Ok(label);
+        }
+        registry.add(&label);
+        shell
+            .windows
+            .lock()
+            .unwrap()
+            .insert(label.clone(), OneWindow { docs, watch, launch: Vec::new(), snapshot, geometry });
+    }
     let mut refused = None;
     if let Some(path) = file {
         match shell.offer(&label, path, entry.and_then(|e| e.editor_state.clone())) {
             Ok(payload) => shell.windows.lock().unwrap().get_mut(&label).unwrap().launch.push(payload),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => refused = Some((path.to_path_buf(), e)),
+            Err(e) => {
+                // the claim made when the file was routed here goes with the offer that did not come
+                let target = save::save_target(path).unwrap_or_else(|_| path.to_path_buf());
+                shell.registry.lock().unwrap().release(&target, &label);
+                if e.kind() != std::io::ErrorKind::NotFound {
+                    refused = Some((path.to_path_buf(), e));
+                }
+            }
         }
     }
-    let window = crate::build_window(app, &label)?;
+    let window = match crate::build_window(app, &label) {
+        Ok(window) => window,
+        Err(e) => {
+            // no window was made: nothing of it stays in the registry or the session
+            shell.registry.lock().unwrap().remove(&label);
+            shell.windows.lock().unwrap().remove(&label);
+            return Err(e);
+        }
+    };
     place(&window, &geometry);
     let events = app.clone();
     let of = label.clone();
