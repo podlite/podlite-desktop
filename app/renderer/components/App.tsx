@@ -563,6 +563,8 @@ const App = () => {
         }
         snapshots.drop()
         await session.take(offerId, () => {
+          // the editor state of the new document is the one it comes with, not the one of the document before it
+          editorStateRef.current = savedEditorState || {}
           setPath(newFilePath)
           setFileType(newFileType || 'podlite')
           applyText(content, false)

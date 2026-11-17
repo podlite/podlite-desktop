@@ -505,7 +505,14 @@ fn watch_includes(
 }
 
 fn build_menu(app: &AppHandle, open_in_preview: bool) -> tauri::Result<Menu<tauri::Wry>> {
-    let app_menu = Submenu::with_items(app, "podlite", true, &[&PredefinedMenuItem::quit(app, None)?])?;
+    // Quit goes through the shell: the system's own Quit item ends the app without an exit request, so the last
+    // session would not be written (measured in the macOS VM)
+    let app_menu = Submenu::with_items(
+        app,
+        "podlite",
+        true,
+        &[&MenuItem::with_id(app, APP_QUIT, "Quit podlite", true, Some("CmdOrCtrl+Q"))?],
+    )?;
     // without these items the macOS web view gets no Cmd+C and Cmd+V
     let edit = Submenu::with_items(
         app,
@@ -554,6 +561,7 @@ fn build_menu(app: &AppHandle, open_in_preview: bool) -> tauri::Result<Menu<taur
 }
 
 const OPEN_IN_PREVIEW: &str = "view-open-in-preview";
+const APP_QUIT: &str = "app-quit";
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -566,6 +574,9 @@ pub fn run() {
             let id = event.id().as_ref();
             if id == "file-open" {
                 return open_with_dialog(app);
+            }
+            if id == APP_QUIT {
+                return app.exit(0);
             }
             let shell = app.state::<Arc<windows::Shell>>();
             if id == OPEN_IN_PREVIEW {

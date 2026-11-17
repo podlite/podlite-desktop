@@ -12,6 +12,8 @@ pub enum Claim {
     Offered(u64),
     // the window is saving into the file
     Saving,
+    // the window holds the file and is saving into it
+    HoldsSaving,
 }
 
 #[derive(Debug, Default)]
@@ -74,7 +76,13 @@ impl Registry {
         }
         let mut waiting = Vec::new();
         self.files.retain(|path, (owner, claim)| {
-            if owner != label || *claim == Claim::Saving {
+            if owner != label {
+                return true;
+            }
+            if *claim == Claim::HoldsSaving {
+                *claim = Claim::Saving;
+            }
+            if *claim == Claim::Saving {
                 return true;
             }
             if let Claim::Offered(offer) = claim {
@@ -141,6 +149,10 @@ impl Registry {
     pub fn claim(&mut self, path: &Path, label: &str, claim: Claim) -> Result<(), String> {
         match self.files.get(path) {
             Some((owner, _)) if owner != label => Err(owner.clone()),
+            Some((_, Claim::Holds | Claim::HoldsSaving)) if claim == Claim::Saving => {
+                self.files.insert(path.to_path_buf(), (label.to_string(), Claim::HoldsSaving));
+                Ok(())
+            }
             Some((_, Claim::Holds)) if claim != Claim::Holds => Ok(()),
             _ => {
                 self.files.insert(path.to_path_buf(), (label.to_string(), claim));
@@ -159,8 +171,15 @@ impl Registry {
     // An offer not taken, or a save that ended or failed: the claim goes, unless the window holds the file. Gives true
     // when the file was waiting to be opened, which the caller does now (not while quitting).
     pub fn release(&mut self, path: &Path, label: &str) -> bool {
-        if matches!(self.files.get(path), Some((owner, claim)) if owner == label && *claim != Claim::Holds) {
-            self.files.remove(path);
+        let alive = self.windows.contains_key(label);
+        match self.files.get(path) {
+            Some((owner, Claim::HoldsSaving)) if owner == label && alive => {
+                self.files.insert(path.to_path_buf(), (label.to_string(), Claim::Holds));
+            }
+            Some((owner, claim)) if owner == label && *claim != Claim::Holds => {
+                self.files.remove(path);
+            }
+            _ => {}
         }
         // a save that ended for a window still open makes it hold the file: a wait for it ends in showing that window
         let waited = self.after_save.iter().position(|p| p == path).is_some_and(|i| {
@@ -168,6 +187,28 @@ impl Registry {
             true
         });
         waited && !self.quitting
+    }
+
+    // Decides where a file goes and claims it for that window in the same step, so two Opens running together cannot
+    // both find one empty window, or both miss one file: a new window gets its label here. Nothing while quitting.
+    pub fn route(&mut self, path: &Path, from: Option<&str>) -> Option<OpenTo> {
+        if self.quitting {
+            return None;
+        }
+        let to = self.open_to(path, from);
+        match &to {
+            OpenTo::Into(label) => {
+                let _ = self.claim(path, label, Claim::Offered(0));
+            }
+            OpenTo::NewWindow => {
+                let label = self.new_label();
+                self.add(&label);
+                let _ = self.claim(path, &label, Claim::Offered(0));
+                return Some(OpenTo::Into(label));
+            }
+            _ => {}
+        }
+        Some(to)
     }
 
     // the window now holds the file: its former file is free
@@ -309,6 +350,35 @@ mod tests {
         r.open_after_save(&p("/n/y.podlite"));
         r.quit();
         assert!(!r.release(&p("/n/y.podlite"), &w[1]));
+    }
+
+    #[test]
+    fn a_save_into_the_file_a_window_holds_keeps_it_claimed_if_the_window_closes_meanwhile() {
+        let (mut r, w) = with_windows(2);
+        r.holds(&w[0], &p("/n/a.podlite"));
+        r.claim(&p("/n/a.podlite"), &w[0], Claim::Saving).unwrap();
+        r.remove(&w[0]);
+        assert_eq!(r.claim(&p("/n/a.podlite"), &w[1], Claim::Saving), Err(w[0].clone()));
+        r.release(&p("/n/a.podlite"), &w[0]);
+        assert_eq!(r.owner_of(&p("/n/a.podlite")), None);
+        // a save that ends for a window still open leaves it holding the file
+        r.holds(&w[1], &p("/n/b.podlite"));
+        r.claim(&p("/n/b.podlite"), &w[1], Claim::Saving).unwrap();
+        r.release(&p("/n/b.podlite"), &w[1]);
+        assert_eq!(r.owner_of(&p("/n/b.podlite")), Some(w[1].clone()));
+        assert_eq!(r.open_to(&p("/n/b.podlite"), Some(&w[1])), OpenTo::Show(w[1].clone()));
+    }
+
+    #[test]
+    fn two_opens_together_cannot_put_two_files_in_one_empty_window_or_one_file_in_two() {
+        let (mut r, w) = with_windows(1);
+        assert_eq!(r.route(&p("/n/a.podlite"), Some(&w[0])), Some(OpenTo::Into(w[0].clone())));
+        let second = r.route(&p("/n/b.podlite"), Some(&w[0])).unwrap();
+        assert_ne!(second, OpenTo::Into(w[0].clone()), "the empty window is taken by the first");
+        assert!(matches!(second, OpenTo::Into(ref l) if l != &w[0]), "a new window: {second:?}");
+        assert_eq!(r.route(&p("/n/a.podlite"), None), Some(OpenTo::Show(w[0].clone())));
+        r.quit();
+        assert_eq!(r.route(&p("/n/c.podlite"), None), None);
     }
 
     #[test]

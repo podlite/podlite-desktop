@@ -286,6 +286,23 @@ describe('the window document: saving and taking files', () => {
     }
   })
 
+  it('the snapshot sent when a document is taken is of that document, not of the one before', async () => {
+    const sessionState = vi.fn()
+    const w = await mountWindow({ sessionState })
+    try {
+      await w.send('file', { ...offer('first', '/n/a.podlite', 1), editorState: { cursorOffset: 4, scrollTop: 90 } })
+      await settle()
+      sessionState.mockClear()
+      await w.send('file', offer('second', '/n/b.podlite', 2))
+      await settle()
+      const first = sessionState.mock.calls[0][0]
+      expect(first.editorState.cursorOffset).not.toBe(4)
+      expect(first.editorState.scrollTop).not.toBe(90)
+    } finally {
+      w.unmount()
+    }
+  })
+
   it('Cancel in the question about unsaved text takes nothing', async () => {
     const documentOpened = vi.fn(() => Promise.resolve({ generation: 1, version: 0 }))
     const w = await mountWindow({ documentOpened })
