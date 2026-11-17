@@ -226,10 +226,24 @@ describe('taking a document', () => {
     s.saves[0].resolve({ status: 'saved', filePath: '/n/a.podlite', generation: 1, version: ++versions })
     await saving
     await settle()
-    expect(putIn).toHaveBeenCalledTimes(1)
+    expect(putIn).not.toHaveBeenCalled()
     s.takes[1].resolve({ generation: 2, version: 0, changed: change('changed since read', 2, '/n/b.podlite') })
     await taking
+    expect(putIn).toHaveBeenCalledTimes(1)
     expect(s.state.applied).toEqual(['changed since read'])
+  })
+
+  it('an offer the shell no longer has leaves the window as it was', async () => {
+    const s = await opened()
+    const putIn = vi.fn()
+    const taking = s.session.take(9, putIn)
+    await settle()
+    s.takes[1].reject(new Error('no such offer'))
+    await expect(taking).rejects.toThrow('no such offer')
+    expect(putIn).not.toHaveBeenCalled()
+    expect(s.session.generation()).toBe(1)
+    await s.session.diskChanged(change('still the old document', 1))
+    expect(s.state.applied).toEqual(['still the old document'])
   })
 
   it('a change of the old document that arrives while the new one is taken is dropped', async () => {
