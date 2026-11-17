@@ -77,16 +77,17 @@ export const makeDocumentSession = (
     save(saveAs = false): Promise<SaveResult | { status: 'skipped' }> {
       return inTurn(() => runSave(saveAs))
     },
-    // The window takes an offered document in its turn: put the text in, then tell the shell, which answers the new
-    // generation and a change made on disk since the file was read.
+    // The window takes an offered document in its turn: the shell takes it first and answers the new generation and a
+    // change made on disk since the file was read; only then does the text go in. An offer the shell no longer has
+    // leaves the window as it was. Meanwhile changes of the old document are dropped and those of the new one wait.
     take(offerId: number, putIn: () => void): Promise<void> {
       return inTurn(async () => {
         taking = true
         held = held && held.generation > generation ? held : undefined
-        putIn()
         try {
           const opened = await shell.documentOpened(offerId)
           if (opened.watching === false) console.warn('the document is not watched: outside changes will not be seen')
+          putIn()
           taking = false
           known(opened.generation, opened.version)
           if (opened.changed) await session.diskChanged(opened.changed)
