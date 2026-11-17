@@ -1,4 +1,4 @@
-import type { Platform, ShellListener } from './types'
+import type { DirEntry, Platform, ShellListener } from './types'
 import { setPlatform } from '../renderer/platform'
 
 // What the adapter needs from Tauri, passed in so a test can hand in its own. The real one is @tauri-apps/api.
@@ -10,10 +10,9 @@ export type TauriApi = {
 // what the shell tells once at start, so the platform can answer the interface synchronously
 export type TauriStart = { homeDir: string; cwd: string; pathKind: 'posix' | 'win32' }
 
-// The shell of this stage opens a window with a new document; files, dialogs and export come with stage 5.
-// Until then a call the shell cannot do gives a clear refusal and never an unhandled one: a synchronous file
-// call throws (the interface catches it, as it does a missing file), a promise is rejected or answered with
-// cancel, a fire-and-forget call is a no-op that says so in the console.
+// The shell reads files and folders and watches them for the preview; writing, dialogs and export come later.
+// Until then a call the shell cannot do gives a clear refusal and never an unhandled one: a promise is rejected
+// or answered with cancel, a fire-and-forget call is a no-op that says so in the console.
 const notYet = (what: string) => `${what}: not in the Tauri shell yet`
 
 export const createTauriPlatform = (api: TauriApi, start: TauriStart): Platform => {
@@ -22,10 +21,31 @@ export const createTauriPlatform = (api: TauriApi, start: TauriStart): Platform 
   // as with an event emitter, the same listener added twice is two subscriptions, and each off removes one
   type Entry = { unlisten?: () => void; dropped: boolean }
   const subscriptions = new Map<string, Map<ShellListener<any>, Entry[]>>()
-  const quiet = (what: string) => () => console.warn(notYet(what))
-  const refuse = (what: string) => (): never => {
-    throw new Error(notYet(what))
+  // subscriptions the shell has not confirmed yet, by channel: a watch waits for them, so the first change
+  // it sends is heard
+  const unconfirmed = new Map<string, Set<Promise<void>>>()
+  // A document the shell holds for this window (the one named at launch) waits there until the interface listens
+  // for it: each subscription to 'file' asks for it, one ask at a time, and what comes is kept here and goes to the
+  // listener subscribed last, once. The window subscribes again when its state changes, so an answer that comes
+  // between two subscriptions is not lost.
+  const files: unknown[] = []
+  let asking = Promise.resolve()
+  const deliverFiles = () => {
+    const listener = Array.from(subscriptions.get('file')?.keys() ?? []).pop()
+    if (!listener) return
+    while (files.length > 0) listener({}, files.shift())
   }
+  const askForFiles = () => {
+    asking = asking
+      .then(() => api.invoke<unknown[]>('take_files'))
+      .then(
+        taken => files.push(...taken),
+        () => console.warn(notYet('take_files')),
+      )
+      .then(deliverFiles)
+  }
+  const quiet = (what: string) => () => console.warn(notYet(what))
+  const refuse = (what: string) => (): Promise<never> => Promise.reject(new Error(notYet(what)))
   return {
     pathKind: start.pathKind,
     on<T>(channel: string, listener: ShellListener<T>) {
@@ -34,13 +54,17 @@ export const createTauriPlatform = (api: TauriApi, start: TauriStart): Platform 
       const byListener = subscriptions.get(channel)!
       byListener.set(listener, [...(byListener.get(listener) || []), entry])
       // the interface reads the first argument as an event object and the second as the payload
-      api
+      const confirmed = api
         .listen<T>(channel, event => listener({}, event.payload))
         .then(unlisten => {
           if (entry.dropped) unlisten()
           else entry.unlisten = unlisten
         })
         .catch(() => console.warn(notYet(`listen to ${channel}`)))
+      if (!unconfirmed.has(channel)) unconfirmed.set(channel, new Set())
+      unconfirmed.get(channel)!.add(confirmed)
+      confirmed.then(() => unconfirmed.get(channel)!.delete(confirmed))
+      if (channel === 'file') askForFiles()
     },
     off: (channel, listener) => {
       const entries = subscriptions.get(channel)?.get(listener)
@@ -73,13 +97,16 @@ export const createTauriPlatform = (api: TauriApi, start: TauriStart): Platform 
     cwd: () => start.cwd,
     driveCwd: () => undefined,
     pathForFile: () => undefined,
-    readTextFile: refuse('readTextFile'),
+    readTextFile: path => api.invoke<string>('read_text', { path }),
     writeTextFile: refuse('writeTextFile'),
     writeBinaryFile: refuse('writeBinaryFile'),
-    modifiedTime: refuse('modifiedTime'),
-    exists: () => false,
+    exists: path => api.invoke<boolean>('exists', { path }),
     makeDir: refuse('makeDir'),
-    listDir: () => [],
+    listDir: path => api.invoke<DirEntry[]>('list_dir', { path }),
+    watchIncludes: async (generation, roots) => {
+      await Promise.all(Array.from(unconfirmed.get('include-target-changed') ?? []))
+      await api.invoke('watch_includes', { generation, roots })
+    },
   }
 }
 

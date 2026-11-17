@@ -1,12 +1,5 @@
-import {
-  onIncludeTargetChanged,
-  makeExpandPaths,
-  makeIncludeReader,
-  pathToOpen,
-  resolveFileLink,
-  saveAsset,
-  IncludeCache,
-} from './documents'
+import { DirEntry, WatchRoot } from '../platform/types'
+import { IncludeShell, makeIncludeStore, pathToOpen, resolveFileLink, saveAsset } from './documents'
 import { makePaths } from './paths'
 
 const posix = makePaths('posix', () => '/work')
@@ -22,18 +15,13 @@ const memoryFiles = (initial: Record<string, string>) => {
     dirs,
     reads,
     written,
-    modifiedTime: (p: string) => {
-      const f = files.get(p)
-      if (!f) throw new Error(`ENOENT: ${p}`)
-      return f.mtime
-    },
-    readTextFile: (p: string) => {
+    readTextFile: async (p: string) => {
       reads.push(p)
       const f = files.get(p)
       if (!f) throw new Error(`ENOENT: ${p}`)
       return f.text
     },
-    listDir: (dir: string) => {
+    listDir: async (dir: string) => {
       const prefix = dir.endsWith('/') ? dir : `${dir}/`
       const names = new Map<string, boolean>()
       for (const p of files.keys()) {
@@ -44,19 +32,17 @@ const memoryFiles = (initial: Record<string, string>) => {
       }
       return Array.from(names, ([name, isDirectory]) => ({ name, isDirectory, isFile: !isDirectory }))
     },
-    exists: (p: string) => files.has(p) || written.has(p),
-    makeDir: (p: string) => {
+    exists: async (p: string) => files.has(p) || written.has(p),
+    makeDir: async (p: string) => {
       dirs.add(p)
     },
-    writeBinaryFile: (p: string, bytes: Uint8Array) => {
+    writeBinaryFile: async (p: string, bytes: Uint8Array) => {
       written.set(p, bytes)
     },
     pathForFile: (_file: File): string | undefined => undefined,
     showMessageBox: vi.fn(() => Promise.resolve({ response: 0 })),
   }
 }
-
-const emptyCache = (): IncludeCache => new Map()
 
 const imageFile = (name: string, type = 'image/png') =>
   Object.assign(new Blob([new Uint8Array([1, 2, 3])], { type }), {
@@ -98,80 +84,560 @@ describe('file links', () => {
   })
 })
 
-describe('reading an included file', () => {
-  it('reads once and serves the cached text while the file is unchanged', () => {
-    const files = memoryFiles({ '/notes/inc.podlite': '=para one' })
-    const read = makeIncludeReader(posix, files, emptyCache())
-    expect(read('inc.podlite', '/notes')).toBe('=para one')
-    expect(read('inc.podlite', '/notes')).toBe('=para one')
-    expect(files.reads).toEqual(['/notes/inc.podlite'])
+// a promise the test settles itself
+type Deferred<T> = { promise: Promise<T>; resolve: (value: T) => void; reject: (error: Error) => void }
+const deferred = <T>(): Deferred<T> => {
+  let resolve!: (value: T) => void
+  let reject!: (error: Error) => void
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res
+    reject = rej
   })
-  it('reads again after the file changed', () => {
-    const files = memoryFiles({ '/notes/inc.podlite': '=para one' })
-    const read = makeIncludeReader(posix, files, emptyCache())
-    read('/notes/inc.podlite')
-    files.files.set('/notes/inc.podlite', { text: '=para two', mtime: 2 })
-    expect(read('/notes/inc.podlite')).toBe('=para two')
+  return { promise, resolve, reject }
+}
+
+// lets every settled promise run its handlers; counts rounds, not time
+const settle = async () => {
+  for (let round = 0; round < 20; round++) await Promise.resolve()
+}
+
+// a shell whose every read, listing and watch waits until the test answers it
+const heldShell = () => {
+  const reads: Array<{ path: string } & Deferred<string>> = []
+  const lists: Array<{ path: string } & Deferred<DirEntry[]>> = []
+  const watches: Array<{ generation: number; roots: WatchRoot[] } & Deferred<void>> = []
+  const listeners = new Map<string, (event: unknown, payload: unknown) => void>()
+  const shell: IncludeShell = {
+    readTextFile: vi.fn((path: string) => {
+      const d = deferred<string>()
+      reads.push({ path, ...d })
+      return d.promise
+    }),
+    listDir: vi.fn((path: string) => {
+      const d = deferred<DirEntry[]>()
+      lists.push({ path, ...d })
+      return d.promise
+    }),
+    watchIncludes: vi.fn((generation: number, roots: WatchRoot[]) => {
+      const d = deferred<void>()
+      watches.push({ generation, roots, ...d })
+      return d.promise
+    }),
+    on: vi.fn((channel: string, listener: any) => listeners.set(channel, listener)),
+    off: vi.fn((channel: string) => listeners.delete(channel)),
+  }
+  const send = (absPaths?: string[]) =>
+    listeners.get('include-target-changed')?.({}, absPaths === undefined ? undefined : { absPaths })
+  return { shell, reads, lists, watches, listeners, send }
+}
+
+const fileEntry = (name: string): DirEntry => ({ name, isDirectory: false, isFile: true })
+const dirEntry = (name: string): DirEntry => ({ name, isDirectory: true, isFile: false })
+
+// a store for /notes/main.podlite whose folder is already watched
+const openStore = async () => {
+  const h = heldShell()
+  const onChange = vi.fn()
+  const store = makeIncludeStore(posix, h.shell, onChange)
+  store.connect()
+  store.useDocument('/notes/main.podlite')
+  await settle()
+  h.watches[0].resolve()
+  await settle()
+  return { ...h, store, onChange }
+}
+
+describe('the include store: waiting and answers', () => {
+  it('a path asked and not answered gives undefined, is asked once, then gives its text', async () => {
+    const { store, reads, shell, onChange } = await openStore()
+    expect(store.read('inc.podlite', '/notes')).toBeUndefined()
+    expect(store.read('inc.podlite', '/notes')).toBeUndefined()
+    await settle()
+    expect(shell.readTextFile).toHaveBeenCalledTimes(1)
+    expect(store.pending()).toBe(1)
+    expect(onChange).not.toHaveBeenCalled()
+    reads[0].resolve('=para one')
+    await settle()
+    expect(store.read('inc.podlite', '/notes')).toBe('=para one')
+    expect(onChange).toHaveBeenCalledTimes(1)
+    expect(store.pending()).toBe(0)
   })
-  it('gives null for a file that cannot be read', () => {
-    const read = makeIncludeReader(posix, memoryFiles({}), emptyCache())
-    expect(read('missing.podlite', '/notes')).toBeNull()
+
+  it('a pattern asked and not answered gives undefined, not an empty list', async () => {
+    const { store, shell } = await openStore()
+    expect(store.expand('inc/*.podlite', '/notes')).toBeUndefined()
+    expect(store.expand('inc/*.podlite', '/notes')).toBeUndefined()
+    await settle()
+    expect(shell.listDir).toHaveBeenCalledTimes(1)
+  })
+
+  it('an empty text, a missing file and an empty folder are answers, not asked again', async () => {
+    const { store, reads, lists, shell } = await openStore()
+    store.read('empty.podlite', '/notes')
+    store.read('missing.podlite', '/notes')
+    store.expand('none/*.podlite', '/notes')
+    await settle()
+    reads[0].resolve('')
+    reads[1].reject(new Error('ENOENT'))
+    lists[0].resolve([])
+    await settle()
+    expect(store.read('empty.podlite', '/notes')).toBe('')
+    expect(store.read('missing.podlite', '/notes')).toBeNull()
+    expect(store.expand('none/*.podlite', '/notes')).toEqual([])
+    await settle()
+    expect(shell.readTextFile).toHaveBeenCalledTimes(2)
+    expect(shell.listDir).toHaveBeenCalledTimes(1)
+  })
+
+  it('a folder that cannot be listed gives an empty list for its pattern', async () => {
+    const { store, lists } = await openStore()
+    store.expand('gone/*.podlite', '/notes')
+    await settle()
+    lists[0].reject(new Error('ENOENT'))
+    await settle()
+    expect(store.expand('gone/*.podlite', '/notes')).toEqual([])
   })
 })
 
-describe('a changed file on disk', () => {
-  it('drops the cached text of an include target and every pattern result', () => {
-    const cache: IncludeCache = new Map([['/notes/inc.podlite', { source: 'x', mtime: 1 }]])
-    const patterns = new Map([['/notes|*.podlite', ['/notes/inc.podlite']]])
-    expect(onIncludeTargetChanged(posix, cache, patterns, '/notes/./inc.podlite')).toBe(true)
-    expect(cache.size).toBe(0)
-    expect(patterns.size).toBe(0)
-  })
-  it('drops pattern results for a new file that was never read', () => {
-    const cache: IncludeCache = new Map([['/notes/inc.podlite', { source: 'x', mtime: 1 }]])
-    const patterns = new Map([['/notes|*.podlite', ['/notes/inc.podlite']]])
-    expect(onIncludeTargetChanged(posix, cache, patterns, '/notes/new.podlite')).toBe(true)
-    expect(cache.size).toBe(1)
-    expect(patterns.size).toBe(0)
-  })
-  it('ignores a file that cannot be included', () => {
-    const cache: IncludeCache = new Map([['/notes/inc.podlite', { source: 'x', mtime: 1 }]])
-    const patterns = new Map([['/notes|*.podlite', ['/notes/inc.podlite']]])
-    expect(onIncludeTargetChanged(posix, cache, patterns, '/notes/photo.png')).toBe(false)
-    expect(cache.size).toBe(1)
-    expect(patterns.size).toBe(1)
-  })
-})
-
-describe('expanding an include pattern', () => {
+describe('the include store: patterns', () => {
   const files = memoryFiles({
+    '/kb/2026/04/b.podlite': '',
     '/kb/2026/04/a.podlite': '',
-    '/kb/2026/04/b.md': '',
-    '/kb/2026/05/c.podlite': '',
+    '/kb/2026/04/c.md': '',
+    '/kb/2026/05/d.podlite': '',
     '/kb/2026/05/.hidden.podlite': '',
+    '/shared/x.podlite': '',
   })
-  it('matches files in one folder', () => {
-    expect(makeExpandPaths(posix, files, new Map())('2026/04/*.podlite', '/kb')).toEqual(['/kb/2026/04/a.podlite'])
+  const answered = async (pattern: string, baseDir: string, listDir = files.listDir) => {
+    const store = makeIncludeStore(
+      posix,
+      { ...files, listDir, watchIncludes: () => Promise.resolve(), on: () => {}, off: () => {} },
+      () => {},
+    )
+    store.connect()
+    store.useDocument('/kb/main.podlite')
+    store.expand(pattern, baseDir)
+    await settle()
+    return store.expand(pattern, baseDir)
+  }
+  it('matches files in one folder, in name order', async () => {
+    expect(await answered('2026/04/*.podlite', '/kb')).toEqual(['/kb/2026/04/a.podlite', '/kb/2026/04/b.podlite'])
   })
-  it('matches files in nested folders and skips hidden ones', () => {
-    expect(makeExpandPaths(posix, files, new Map())('**/*.podlite', '/kb').sort()).toEqual([
+  it('keeps name order whatever order the shell lists in', async () => {
+    const reversed = async (dir: string) => (await files.listDir(dir)).reverse()
+    expect(await answered('2026/04/*.podlite', '/kb', reversed)).toEqual([
       '/kb/2026/04/a.podlite',
-      '/kb/2026/05/c.podlite',
+      '/kb/2026/04/b.podlite',
     ])
   })
-  it('serves a repeated pattern from the cache', () => {
-    const cache = new Map<string, string[]>()
-    const listDir = vi.fn(files.listDir)
-    const expand = makeExpandPaths(posix, { listDir }, cache)
-    expand('2026/04/*.podlite', '/kb')
-    const calls = listDir.mock.calls.length
-    expand('2026/04/*.podlite', '/kb')
-    expect(listDir.mock.calls.length).toBe(calls)
+  it('matches files in nested folders and skips hidden ones', async () => {
+    expect(await answered('**/*.podlite', '/kb')).toEqual([
+      '/kb/2026/04/a.podlite',
+      '/kb/2026/04/b.podlite',
+      '/kb/2026/05/d.podlite',
+    ])
+  })
+  it('matches an absolute pattern', async () => {
+    expect(await answered('/shared/*.podlite', '/kb')).toEqual(['/shared/x.podlite'])
+  })
+  it('matches a pattern that climbs with ..', async () => {
+    expect(await answered('../shared/*.podlite', '/kb')).toEqual(['/shared/x.podlite'])
+  })
+})
+
+describe('the include store: stale answers', () => {
+  it('an answer asked before a change does not replace the one asked after it (text)', async () => {
+    const { store, reads, send } = await openStore()
+    store.read('/notes/inc.podlite')
+    await settle()
+    send(['/notes/inc.podlite'])
+    store.read('/notes/inc.podlite')
+    await settle()
+    reads[1].resolve('new')
+    await settle()
+    reads[0].resolve('old')
+    await settle()
+    expect(store.read('/notes/inc.podlite')).toBe('new')
+  })
+
+  it('an answer asked before a change does not stand in for the one asked after it while that one waits', async () => {
+    const { store, reads, send } = await openStore()
+    store.read('/notes/inc.podlite')
+    await settle()
+    send(['/notes/inc.podlite'])
+    store.read('/notes/inc.podlite')
+    await settle()
+    reads[0].resolve('old')
+    await settle()
+    expect(store.read('/notes/inc.podlite')).toBeUndefined()
+    reads[1].resolve('new')
+    await settle()
+    expect(store.read('/notes/inc.podlite')).toBe('new')
+  })
+
+  it('a late refusal asked before a change does not replace the answer asked after it', async () => {
+    const { store, reads, send } = await openStore()
+    store.read('/notes/inc.podlite')
+    await settle()
+    send(['/notes/inc.podlite'])
+    store.read('/notes/inc.podlite')
+    await settle()
+    reads[1].resolve('new')
+    await settle()
+    reads[0].reject(new Error('EBUSY'))
+    await settle()
+    expect(store.read('/notes/inc.podlite')).toBe('new')
+  })
+
+  it('a listing asked before a change does not replace the one asked after it (pattern)', async () => {
+    const { store, lists, send } = await openStore()
+    store.expand('inc/*.podlite', '/notes')
+    await settle()
+    send(['/notes/inc/b.podlite'])
+    store.expand('inc/*.podlite', '/notes')
+    await settle()
+    lists[1].resolve([fileEntry('a.podlite'), fileEntry('b.podlite')])
+    await settle()
+    lists[0].resolve([fileEntry('a.podlite')])
+    await settle()
+    expect(store.expand('inc/*.podlite', '/notes')).toEqual(['/notes/inc/a.podlite', '/notes/inc/b.podlite'])
+  })
+
+  it('an answer for the previous document does not stand in for the new one while that one waits', async () => {
+    const { store, reads, watches } = await openStore()
+    store.read('/shared/inc.podlite')
+    await settle()
+    watches[1].resolve()
+    await settle()
+    store.useDocument('/other/main.podlite')
+    store.read('/shared/inc.podlite')
+    await settle()
+    reads[0].resolve('for the old document')
+    await settle()
+    expect(store.read('/shared/inc.podlite')).toBeUndefined()
+    watches.slice(2).forEach(w => w.resolve())
+    await settle()
+    reads[1].resolve('for the new document')
+    await settle()
+    expect(store.read('/shared/inc.podlite')).toBe('for the new document')
+  })
+
+  it('an answer for the previous document does not replace the same path read for the new one', async () => {
+    const { store, reads, watches } = await openStore()
+    store.read('/shared/inc.podlite')
+    await settle()
+    watches[1].resolve()
+    await settle()
+    store.useDocument('/other/main.podlite')
+    store.read('/shared/inc.podlite')
+    await settle()
+    watches.slice(2).forEach(w => w.resolve())
+    await settle()
+    reads[1].resolve('for the new document')
+    await settle()
+    reads[0].resolve('for the old document')
+    await settle()
+    expect(store.read('/shared/inc.podlite')).toBe('for the new document')
+  })
+})
+
+describe('the include store: changes on disk', () => {
+  const known = async (paths: string[]) => {
+    const s = await openStore()
+    paths.forEach(p => s.store.read(p))
+    await settle()
+    s.reads.forEach(r => r.resolve(`text of ${r.path}`))
+    s.store.expand('*.podlite', '/notes')
+    await settle()
+    s.lists[0].resolve([fileEntry('a.podlite')])
+    await settle()
+    s.onChange.mockClear()
+    return s
+  }
+
+  it('a changed file drops its own text and every pattern result, and the preview draws again', async () => {
+    const { store, send, onChange } = await known(['/notes/a.podlite', '/notes/b.podlite'])
+    send(['/notes/./a.podlite'])
+    expect(store.read('/notes/b.podlite')).toBe('text of /notes/b.podlite')
+    expect(store.read('/notes/a.podlite')).toBeUndefined()
+    expect(store.expand('*.podlite', '/notes')).toBeUndefined()
+    expect(onChange).toHaveBeenCalledTimes(1)
+  })
+
+  it('a removed folder drops the texts below it, whatever their extension', async () => {
+    const { store, send } = await known(['/notes/inc/a.podlite', '/notes/inc/deep/b.txt', '/notes/c.podlite'])
+    send(['/notes/inc'])
+    expect(store.read('/notes/inc/a.podlite')).toBeUndefined()
+    expect(store.read('/notes/inc/deep/b.txt')).toBeUndefined()
+    expect(store.read('/notes/c.podlite')).toBe('text of /notes/c.podlite')
+  })
+
+  it('a change with no paths drops everything', async () => {
+    const { store, send } = await known(['/notes/a.podlite'])
+    send([])
+    expect(store.read('/notes/a.podlite')).toBeUndefined()
+  })
+
+  it('a change the store cannot read drops everything', async () => {
+    const { store, send } = await known(['/notes/a.podlite'])
+    send(undefined)
+    expect(store.read('/notes/a.podlite')).toBeUndefined()
+  })
+
+  it('a change outside what the document reads draws nothing and reads nothing again', async () => {
+    const { store, send, onChange, shell, reads: asked, lists: listed } = await openStore()
+    store.read('/notes/a.podlite')
+    store.expand('inc/*.podlite', '/notes')
+    await settle()
+    asked[0].resolve('a')
+    listed[0].resolve([fileEntry('x.podlite')])
+    await settle()
+    onChange.mockClear()
+    const reads = (shell.readTextFile as any).mock.calls.length
+    const lists = (shell.listDir as any).mock.calls.length
+    send(['/notes/.main.podlite.swp'])
+    send(['/notes/main.podlite'])
+    send(['/elsewhere/x.podlite'])
+    store.read('/notes/a.podlite')
+    store.expand('inc/*.podlite', '/notes')
+    await settle()
+    expect(onChange).not.toHaveBeenCalled()
+    expect((shell.readTextFile as any).mock.calls.length).toBe(reads)
+    expect((shell.listDir as any).mock.calls.length).toBe(lists)
+  })
+
+  it('a pattern is listed again when a file appears in its walk or a folder above it goes', async () => {
+    const s = await openStore()
+    s.store.expand('inc/*.podlite', '/notes')
+    await settle()
+    s.lists[0].resolve([])
+    await settle()
+    s.send(['/notes/inc/new.podlite'])
+    expect(s.store.expand('inc/*.podlite', '/notes')).toBeUndefined()
+    await settle()
+    s.lists[1].resolve([fileEntry('new.podlite')])
+    await settle()
+    expect(s.store.expand('inc/*.podlite', '/notes')).toEqual(['/notes/inc/new.podlite'])
+    s.send(['/notes'])
+    expect(s.store.expand('inc/*.podlite', '/notes')).toBeUndefined()
+  })
+
+  it('stops hearing changes once disconnected', async () => {
+    const { store, listeners } = await openStore()
+    store.disconnect()
+    expect(listeners.has('include-target-changed')).toBe(false)
+  })
+})
+
+describe('the include store: watching before reading', () => {
+  it('watches the document folder first, and reads only after the shell watches it', async () => {
+    const h = heldShell()
+    const store = makeIncludeStore(posix, h.shell, () => {})
+    store.connect()
+    store.useDocument('/notes/main.podlite')
+    await settle()
+    expect(h.watches.map(w => [w.generation, w.roots])).toEqual([[1, [{ path: '/notes', recursive: true }]]])
+    store.read('inc.podlite', '/notes')
+    await settle()
+    expect(h.shell.readTextFile).not.toHaveBeenCalled()
+    h.watches[0].resolve()
+    await settle()
+    expect(h.shell.readTextFile).toHaveBeenCalledWith('/notes/inc.podlite')
+  })
+
+  it('a change between the start of watching and the read is in what is read', async () => {
+    const disk = { '/notes/inc.podlite': 'before' }
+    let watching = false
+    const store = makeIncludeStore(
+      posix,
+      {
+        readTextFile: async p => disk[p],
+        listDir: async () => [],
+        watchIncludes: async () => {
+          // the file changes while the shell starts watching: the read must come after
+          disk['/notes/inc.podlite'] = 'after'
+          watching = true
+        },
+        on: () => {},
+        off: () => {},
+      },
+      () => {},
+    )
+    store.connect()
+    store.useDocument('/notes/main.podlite')
+    store.read('/notes/inc.podlite')
+    await settle()
+    expect(watching).toBe(true)
+    expect(store.read('/notes/inc.podlite')).toBe('after')
+  })
+
+  it('a file outside the document folder: its folder is watched alone; a pattern outside: its walk root, deep', async () => {
+    const { store, watches } = await openStore()
+    store.read('/shared/inc.podlite')
+    store.expand('/elsewhere/2026/**/*.podlite')
+    store.read('/notes/sub/inside.podlite')
+    await settle()
+    expect(watches.slice(1).map(w => [w.generation, w.roots])).toEqual([
+      [1, [{ path: '/shared', recursive: false }]],
+      [1, [{ path: '/elsewhere/2026', recursive: true }]],
+    ])
+  })
+
+  it('a root already watched is not asked again, and two roots found one after the other are both watched', async () => {
+    const { store, watches, send } = await openStore()
+    store.read('/a/x.podlite')
+    await settle()
+    send(['/a/x.podlite'])
+    store.read('/a/x.podlite')
+    store.read('/b/y.podlite')
+    await settle()
+    expect(watches.slice(1).map(w => w.roots[0].path)).toEqual(['/a', '/b'])
+  })
+
+  it('reads even when the shell cannot watch, and says so', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      const h = heldShell()
+      const store = makeIncludeStore(posix, h.shell, () => {})
+      store.connect()
+      store.useDocument('/notes/main.podlite')
+      store.read('/notes/inc.podlite')
+      await settle()
+      h.watches[0].reject(new Error('watch refused'))
+      await settle()
+      expect(h.shell.readTextFile).toHaveBeenCalledWith('/notes/inc.podlite')
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('/notes is not watched'))
+    } finally {
+      warn.mockRestore()
+    }
+  })
+
+  it('nothing is watched or read before the store is connected', async () => {
+    const h = heldShell()
+    const store = makeIncludeStore(posix, h.shell, () => {})
+    store.useDocument('/notes/main.podlite')
+    expect(store.read('inc.podlite', '/notes')).toBeUndefined()
+    await settle()
+    expect(h.shell.on).not.toHaveBeenCalled()
+    expect(h.shell.watchIncludes).not.toHaveBeenCalled()
+    expect(h.shell.readTextFile).not.toHaveBeenCalled()
+    store.connect()
+    await settle()
+    expect(h.shell.on).toHaveBeenCalledTimes(1)
+    expect(h.watches.map(w => w.roots[0].path)).toEqual(['/notes'])
+  })
+
+  it('an answer after disconnect is not taken and draws nothing; after connect again the path is asked again', async () => {
+    const { store, reads, onChange, shell, watches } = await openStore()
+    store.read('/notes/inc.podlite')
+    await settle()
+    store.disconnect()
+    reads[0].resolve('late')
+    await settle()
+    expect(onChange).not.toHaveBeenCalled()
+    store.connect()
+    expect(store.read('/notes/inc.podlite')).toBeUndefined()
+    await settle()
+    watches.slice(1).forEach(w => w.resolve())
+    await settle()
+    expect(shell.readTextFile).toHaveBeenCalledTimes(2)
+  })
+
+  it('a missing folder is asked again when a folder above it appears, and again when it appears itself', async () => {
+    const { store, watches, lists, send } = await openStore()
+    store.expand('/shared/a/b/*.podlite')
+    await settle()
+    watches[1].resolve()
+    await settle()
+    lists[0].reject(new Error('ENOENT'))
+    await settle()
+    expect(store.expand('/shared/a/b/*.podlite')).toEqual([])
+    send(['/shared/a'])
+    store.expand('/shared/a/b/*.podlite')
+    await settle()
+    send(['/shared/a/b'])
+    store.expand('/shared/a/b/*.podlite')
+    await settle()
+    expect(watches.slice(1).map(w => w.roots[0])).toEqual([
+      { path: '/shared/a/b', recursive: true },
+      { path: '/shared/a/b', recursive: true },
+      { path: '/shared/a/b', recursive: true },
+    ])
+  })
+
+  it('another document starts a new generation with its own folder', async () => {
+    const { store, watches } = await openStore()
+    store.useDocument('/other/main.podlite')
+    store.useDocument('/other/main.podlite')
+    await settle()
+    expect(watches.slice(1).map(w => [w.generation, w.roots])).toEqual([[2, [{ path: '/other', recursive: true }]]])
+  })
+
+  it('an untitled document watches nothing until a file outside is read', async () => {
+    const h = heldShell()
+    const store = makeIncludeStore(posix, h.shell, () => {})
+    store.connect()
+    store.useDocument('')
+    await settle()
+    expect(h.watches).toEqual([])
+    store.read('/a/x.podlite')
+    await settle()
+    expect(h.watches.map(w => w.roots)).toEqual([[{ path: '/a', recursive: false }]])
+  })
+
+  it('a pattern below a nested folder walks it', async () => {
+    const { store, lists } = await openStore()
+    store.expand('inc/**/*.podlite', '/notes')
+    await settle()
+    lists[0].resolve([dirEntry('deep'), fileEntry('a.podlite')])
+    await settle()
+    lists[1].resolve([fileEntry('b.podlite')])
+    await settle()
+    expect(lists.map(l => l.path)).toEqual(['/notes/inc', '/notes/inc/deep'])
+    expect(store.expand('inc/**/*.podlite', '/notes')).toEqual(['/notes/inc/a.podlite', '/notes/inc/deep/b.podlite'])
   })
 })
 
 describe('saving a pasted or dropped image', () => {
   const now = new Date(2026, 10, 11, 9, 5, 7)
+  it('writes only after the folder is made, and gives the path only after the write', async () => {
+    const files = memoryFiles({})
+    const made = deferred<void>()
+    const wrote = deferred<void>()
+    const order: string[] = []
+    files.makeDir = (p: string) => {
+      order.push(`make ${p}`)
+      return made.promise
+    }
+    files.writeBinaryFile = (p: string) => {
+      order.push(`write ${p}`)
+      return wrote.promise
+    }
+    let saved: string | null | undefined
+    const saving = saveAsset(posix, files, imageFile('a.png'), 'paste', '/notes/a.podlite', now).then(p => (saved = p))
+    await settle()
+    expect(order).toEqual(['make /notes/media'])
+    made.resolve()
+    await settle()
+    expect(order).toEqual(['make /notes/media', 'write /notes/media/2026-11-11-090507-screenshot.png'])
+    expect(saved).toBeUndefined()
+    wrote.resolve()
+    await saving
+    expect(saved).toBe('media/2026-11-11-090507-screenshot.png')
+  })
+  it('a refused write is a refusal, not a saved path', async () => {
+    const files = memoryFiles({})
+    files.writeBinaryFile = () => Promise.reject(new Error('EACCES'))
+    await expect(saveAsset(posix, files, imageFile('a.png'), 'paste', '/notes/a.podlite', now)).rejects.toThrow(
+      'EACCES',
+    )
+  })
+  it('looks for a free name by asking the shell, one name after the other', async () => {
+    const files = memoryFiles({ '/notes/media/photo.png': '', '/notes/media/photo-2.png': '' })
+    expect(await saveAsset(posix, files, imageFile('photo.png'), 'drop', '/notes/a.podlite', now)).toBe(
+      'media/photo-3.png',
+    )
+  })
   it('asks to save the document first when it has no path', async () => {
     const files = memoryFiles({})
     expect(await saveAsset(posix, files, imageFile('a.png'), 'paste', '', now)).toBeNull()

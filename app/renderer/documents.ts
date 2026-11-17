@@ -1,4 +1,4 @@
-import { Platform } from '../platform/types'
+import { DirEntry, Platform, WatchRoot } from '../platform/types'
 import { Paths } from './paths'
 
 const fileUrl = (p: string) => `file://${p}`
@@ -20,45 +20,6 @@ export const pathToOpen = (paths: Paths, src: string, docPath: string): { isRemo
   if (/^(https?|ftp):/.test(src)) return { isRemote: true, path: src }
   const absolute = paths.isAbsolute(src) ? src : paths.normalize(paths.join(paths.dirname(docPath), src))
   return { isRemote: false, path: fileUrl(absolute) }
-}
-
-export type IncludeCache = Map<string, { source: string; mtime: number }>
-
-const INCLUDE_EXTENSIONS = ['.podlite', '.pod6', '.md', '.markdown']
-
-// a file changed on disk: drop its cached text and every cached pattern result;
-// false when the file cannot be an include target and nothing needs to redraw
-export const onIncludeTargetChanged = (
-  paths: Paths,
-  includeCache: IncludeCache,
-  patternCache: Map<string, string[]>,
-  absPath: string,
-): boolean => {
-  if (!INCLUDE_EXTENSIONS.includes(paths.extname(absPath).toLowerCase())) return false
-  const target = paths.resolve(absPath)
-  for (const key of Array.from(includeCache.keys())) {
-    if (paths.resolve(key) === target) includeCache.delete(key)
-  }
-  patternCache.clear()
-  return true
-}
-
-export const makeIncludeReader = (
-  paths: Paths,
-  files: Pick<Platform, 'modifiedTime' | 'readTextFile'>,
-  cache: IncludeCache,
-) => (targetPath: string, baseDir?: string): string | null => {
-  try {
-    const absPath = paths.isAbsolute(targetPath) ? targetPath : paths.resolve(baseDir ?? '.', targetPath)
-    const mtime = files.modifiedTime(absPath)
-    const cached = cache.get(absPath)
-    if (cached && cached.mtime === mtime) return cached.source
-    const source = files.readTextFile(absPath)
-    cache.set(absPath, { source, mtime })
-    return source
-  } catch {
-    return null
-  }
 }
 
 //   **/  →  (?:.*/)?   zero or more directory segments
@@ -94,57 +55,217 @@ const globToRe = (g: string): RegExp => {
   return new RegExp(`^${re}$`)
 }
 
-const forwardSlashes = (p: string) => p.replace(/\\/g, '/').replace(/^\.\//, '')
+const forwardSlashes = (p: string) => p.replace(/\\/g, '/')
 
-export const makeExpandPaths = (paths: Paths, files: Pick<Platform, 'listDir'>, cache: Map<string, string[]>) => (
-  pattern: string,
-  baseDir?: string,
-): string[] => {
-  const cacheKey = `${baseDir ?? ''}|${pattern}`
-  const cached = cache.get(cacheKey)
-  if (cached) return cached
-  try {
-    const absRoot = paths.isAbsolute(pattern) ? paths.root(pattern) : paths.resolve(baseDir ?? '.')
-    const targetGlob = paths.isAbsolute(pattern)
-      ? forwardSlashes(pattern)
-      : forwardSlashes(paths.resolve(baseDir ?? '.', pattern)).replace(forwardSlashes(absRoot) + '/', '')
-    const rx = globToRe(targetGlob)
+// A pattern is matched as one absolute path against absolute file paths, so an absolute pattern and one that
+// climbs with .. find the same files as a pattern below the document. The walk starts at the folder before
+// the first glob character.
+export const patternWalk = (paths: Paths, pattern: string, baseDir?: string): { walkRoot: string; rx: RegExp } => {
+  const absGlob = forwardSlashes(paths.resolve(baseDir ?? '.', pattern))
+  const segments = absGlob.split('/')
+  let fixedDepth = 0
+  for (let i = 0; i < segments.length - 1; i++) {
+    if (/[*?[]/.test(segments[i])) break
+    fixedDepth++
+  }
+  // the first segment alone is the root: empty on POSIX, a drive on Windows
+  const fixed = fixedDepth <= 1 ? `${segments[0]}/` : segments.slice(0, fixedDepth).join('/')
+  return { walkRoot: paths.resolve(fixed), rx: globToRe(absGlob) }
+}
 
-    // walk only the part of the tree before the first glob character
-    const segments = targetGlob.split('/')
-    let fixedDepth = 0
-    for (let i = 0; i < segments.length - 1; i++) {
-      if (/[*?[]/.test(segments[i])) break
-      fixedDepth++
+const expandPattern = async (paths: Paths, files: Pick<Platform, 'listDir'>, pattern: string, baseDir?: string) => {
+  const { walkRoot, rx } = patternWalk(paths, pattern, baseDir)
+  const matches: string[] = []
+  const walk = async (dir: string) => {
+    let entries: DirEntry[]
+    try {
+      entries = await files.listDir(dir)
+    } catch {
+      return
     }
-    const fixedPrefix = segments.slice(0, fixedDepth).join('/')
-    const walkRoot = fixedPrefix ? paths.join(absRoot, fixedPrefix) : absRoot
-
-    const matches: string[] = []
-    const walk = (dir: string) => {
-      let entries
-      try {
-        entries = files.listDir(dir)
-      } catch {
-        return
+    // shells list a folder in their own order; matches follow the names
+    const sorted = [...entries].sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
+    for (const entry of sorted) {
+      if (entry.name.startsWith('.')) continue
+      const full = paths.join(dir, entry.name)
+      if (entry.isDirectory) {
+        await walk(full)
+      } else if (entry.isFile) {
+        if (rx.test(forwardSlashes(full))) matches.push(full)
       }
-      for (const entry of entries) {
-        if (entry.name.startsWith('.')) continue
-        const full = paths.join(dir, entry.name)
-        if (entry.isDirectory) {
-          walk(full)
-        } else if (entry.isFile) {
-          if (rx.test(forwardSlashes(paths.relative(absRoot, full)))) matches.push(full)
+    }
+  }
+  await walk(walkRoot)
+  return matches
+}
+
+// what is known about a path: asked and not answered yet, its answer, or a failure
+type Known<T> = { state: 'waiting'; request: number } | { state: 'value'; value: T } | { state: 'error' }
+
+export type IncludeShell = Pick<Platform, 'readTextFile' | 'listDir' | 'watchIncludes' | 'on' | 'off'>
+
+export type IncludeChange = { absPaths?: string[] }
+
+// The preview reads includes synchronously and the shell answers later. The store answers from what it knows:
+// a text (an empty one too) or null when the file cannot be read; a pattern gives its files, [] when the folder
+// cannot be read. A path asked and not answered yet gives undefined: to-jsx waits for it and shows no problem.
+// Each path is asked once; onChange tells the preview to draw again after an answer or a change that touches
+// what the document reads.
+//
+// An answer is kept only while the request that asked for it is current: a change on disk or another document
+// makes earlier answers stale. Before a path is first read its folder is watched, so a change made between the
+// read and the start of watching is not lost. Making the store touches nothing; connect, from an effect, starts
+// hearing the shell, and nothing is watched or read before it.
+export const makeIncludeStore = (paths: Paths, shell: IncludeShell, onChange: () => void) => {
+  let generation = 0
+  let docPath: string | undefined
+  let requests = 0
+  let waiting = 0
+  let connected = false
+  let openGate: () => void
+  let gate = new Promise<void>(resolve => (openGate = resolve))
+  const texts = new Map<string, Known<string>>()
+  const masks = new Map<string, { known: Known<string[]>; walkRoot: string }>()
+  // the roots asked of the shell in this generation and the watch of each
+  const watched = new Map<string, { root: WatchRoot; watching: Promise<void> }>()
+
+  const watch = (root: WatchRoot): Promise<void> => {
+    const key = `${root.recursive ? 'r' : 'f'}|${root.path}`
+    const known = watched.get(key)
+    if (known) return known.watching
+    const asked = generation
+    const watching = gate
+      .then(() => shell.watchIncludes(asked, [root]))
+      .catch(error => {
+        console.warn(`include: ${root.path} is not watched: ${error}`)
+      })
+    watched.set(key, { root, watching })
+    return watching
+  }
+  // the watch that sees a path: a deep root above it, or else its own folder
+  const watchFor = (path: string, own: WatchRoot): Promise<void> => {
+    for (const { root, watching } of watched.values()) {
+      if (root.recursive && paths.isInside(root.path, path)) return watching
+    }
+    return watch(own)
+  }
+
+  // asks once, after the folder is watched; the answer goes in only if nothing made it stale meanwhile
+  const ask = <T>(
+    set: (known: Known<T>) => void,
+    current: () => Known<T> | undefined,
+    watching: Promise<void>,
+    fetch: () => Promise<T>,
+  ) => {
+    // request numbers go on across documents, and another document clears the caches: an answer for an earlier
+    // document or one asked before a change never matches the request that waits now
+    const request = ++requests
+    set({ state: 'waiting', request })
+    waiting++
+    watching
+      .then(fetch)
+      .then(
+        value => ({ state: 'value', value } as Known<T>),
+        () => ({ state: 'error' } as Known<T>),
+      )
+      .then(known => {
+        waiting--
+        const now = current()
+        if (now?.state !== 'waiting' || now.request !== request) return
+        set(known)
+        onChange()
+      })
+  }
+
+  const onShellChange = (_event: unknown, change: IncludeChange | undefined) => store.changed(change?.absPaths ?? [])
+
+  const store = {
+    connect() {
+      if (connected) return
+      connected = true
+      shell.on('include-target-changed', onShellChange)
+      openGate()
+    },
+    // what was still waiting is dropped, so a late answer finds no request to fill; it is asked again after the
+    // next connect
+    disconnect() {
+      if (!connected) return
+      connected = false
+      shell.off('include-target-changed', onShellChange)
+      gate = new Promise<void>(resolve => (openGate = resolve))
+      for (const [key, known] of Array.from(texts)) if (known.state === 'waiting') texts.delete(key)
+      for (const [key, mask] of Array.from(masks)) if (mask.known.state === 'waiting') masks.delete(key)
+      watched.clear()
+    },
+    // the preview calls this with the path it draws, before it reads; another path starts a new generation
+    useDocument(path: string) {
+      if (path === docPath) return
+      docPath = path
+      generation++
+      texts.clear()
+      masks.clear()
+      watched.clear()
+      if (path) watch({ path: paths.dirname(path), recursive: true })
+    },
+    read(targetPath: string, baseDir?: string): string | null | undefined {
+      const absPath = paths.resolve(baseDir ?? '.', targetPath)
+      const known = texts.get(absPath)
+      if (known) return known.state === 'value' ? known.value : known.state === 'error' ? null : undefined
+      const watching = watchFor(absPath, { path: paths.dirname(absPath), recursive: false })
+      ask(
+        k => texts.set(absPath, k),
+        () => texts.get(absPath),
+        watching,
+        () => shell.readTextFile(absPath),
+      )
+      return undefined
+    },
+    expand(pattern: string, baseDir?: string): string[] | undefined {
+      const key = `${baseDir ?? ''}|${pattern}`
+      const mask = masks.get(key)
+      if (mask) {
+        const { known } = mask
+        return known.state === 'value' ? known.value : known.state === 'error' ? [] : undefined
+      }
+      const { walkRoot } = patternWalk(paths, pattern, baseDir)
+      const watching = watchFor(walkRoot, { path: walkRoot, recursive: true })
+      ask<string[]>(
+        k => masks.set(key, { known: k, walkRoot }),
+        () => masks.get(key)?.known,
+        watching,
+        () => expandPattern(paths, shell, pattern, baseDir),
+      )
+      return undefined
+    },
+    // Paths that changed on disk; whether a path was a file or a folder is not asked, since it may be gone. A path
+    // drops its own text and the texts below it, and every pattern whose walk it lies in or lies above. A root
+    // named, or one below a named path, is asked of the shell again: a folder that was missing may be there now.
+    // No paths: drop everything. Nothing touched: the preview is not drawn again.
+    changed(absPaths: string[]) {
+      let touched = absPaths.length === 0
+      const named = (path: string) => absPaths.length === 0 || absPaths.some(changed => paths.isInside(changed, path))
+      for (const key of Array.from(texts.keys())) {
+        if (named(key)) {
+          texts.delete(key)
+          touched = true
         }
       }
-    }
-    walk(walkRoot)
-    cache.set(cacheKey, matches)
-    return matches
-  } catch {
-    return []
+      for (const [key, { walkRoot }] of Array.from(masks)) {
+        if (named(walkRoot) || absPaths.some(changed => paths.isInside(walkRoot, changed))) {
+          masks.delete(key)
+          touched = true
+        }
+      }
+      for (const [key, { root }] of Array.from(watched)) if (named(root.path)) watched.delete(key)
+      if (touched) onChange()
+    },
+    // requests not answered yet, current or stale
+    pending: () => waiting,
   }
+  return store
 }
+
+export type IncludeStore = ReturnType<typeof makeIncludeStore>
 
 const MIME_TO_EXT: Record<string, string> = {
   'image/png': 'png',
@@ -184,7 +305,7 @@ export const saveAsset = async (
     }
   }
 
-  shell.makeDir(mediaDir)
+  await shell.makeDir(mediaDir)
 
   let filename: string
   if (source === 'paste') {
@@ -199,13 +320,13 @@ export const saveAsset = async (
     const ext = dot > 0 ? baseName.slice(dot + 1) : MIME_TO_EXT[file.type] || 'bin'
     let candidate = `${stemName}.${ext}`
     let n = 2
-    while (shell.exists(paths.join(mediaDir, candidate))) {
+    while (await shell.exists(paths.join(mediaDir, candidate))) {
       candidate = `${stemName}-${n}.${ext}`
       n++
     }
     filename = candidate
   }
 
-  shell.writeBinaryFile(paths.join(mediaDir, filename), new Uint8Array(await file.arrayBuffer()))
+  await shell.writeBinaryFile(paths.join(mediaDir, filename), new Uint8Array(await file.arrayBuffer()))
   return paths.join('media', filename)
 }

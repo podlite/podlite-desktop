@@ -1,9 +1,16 @@
-// The shell of stage 4: one window with the interface, the commands the interface asks for at start, and a
-// menu with the standard Edit items and the two preview switches. Files, dialogs, windows and export come
-// with stage 5.
+// The shell: one window with the interface, the commands the interface asks for, a menu with the standard Edit
+// items and the two preview switches, and the folders watched for the preview. Saving, dialogs, more windows and
+// export come later.
+mod watch;
+
 use base64::Engine;
+use serde::Serialize;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem, Submenu};
-use tauri::{AppHandle, Emitter, Manager, WebviewWindow};
+use tauri::webview::NewWindowResponse;
+use tauri::{AppHandle, Emitter, Manager, Url, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
+use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
 use tauri_plugin_opener::OpenerExt;
 
 #[tauri::command]
@@ -21,9 +28,136 @@ fn set_title(window: WebviewWindow, title: String) {
     let _ = window.set_title(&title);
 }
 
+// What an address opens: a file goes to the program the system gives it, anything else to the browser
+#[derive(Debug, PartialEq)]
+enum Target {
+    File(PathBuf),
+    Web(String),
+}
+
+// A file: address as the interface writes it: file:///notes/a b.podlite, file:/etc/hosts, or a Windows path as is
+// (file://C:\notes\a.podlite); escapes such as %20 are decoded. One the interface could not resolve (relative,
+// or ~ without a home folder) gives nothing to open.
+fn target_of(url: &str) -> Option<Target> {
+    let Some(rest) = url.strip_prefix("file:") else {
+        return Some(Target::Web(url.to_string()));
+    };
+    let rest = rest.strip_prefix("//").unwrap_or(rest);
+    let bytes = rest.as_bytes();
+    let posix = rest.starts_with('/');
+    let drive = bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':';
+    if !posix && !drive {
+        return None;
+    }
+    let slashed = rest.replace('\\', "/");
+    let url = Url::parse(&format!("file://{}{slashed}", if drive { "/" } else { "" })).ok()?;
+    // to_file_path reads the address for the system the shell runs on
+    url.to_file_path().ok().map(Target::File)
+}
+
+fn open_outside(app: &AppHandle, url: &str) -> Result<(), String> {
+    match target_of(url) {
+        Some(Target::File(path)) => {
+            app.opener().open_path(path.to_string_lossy(), None::<&str>).map_err(|e| e.to_string())
+        }
+        Some(Target::Web(url)) => app.opener().open_url(url, None::<&str>).map_err(|e| e.to_string()),
+        None => Err(format!("{url}: not an address to open")),
+    }
+}
+
 #[tauri::command]
 fn open_url(app: AppHandle, url: String) -> Result<(), String> {
-    app.opener().open_url(url, None::<&str>).map_err(|e| e.to_string())
+    open_outside(&app, &url)
+}
+
+// The page of the app itself, which the window may load: the bundled page (tauri://localhost on macOS and
+// Linux, http(s)://tauri.localhost on Windows) or, in a dev build, the dev server. A jump within it stays.
+fn is_own_page(url: &Url, dev_url: Option<&Url>) -> bool {
+    if url.scheme() == "tauri" || url.host_str() == Some("tauri.localhost") {
+        return true;
+    }
+    dev_url.is_some_and(|dev| url.origin() == dev.origin())
+}
+
+// The window leaves its page for nothing: another address opens outside, once, and the window stays. The
+// interface takes clicks on links before this; this guard is for whatever it does not see.
+fn build_main_window(app: &AppHandle) -> tauri::Result<WebviewWindow> {
+    let dev_url = if tauri::is_dev() { app.config().build.dev_url.clone() } else { None };
+    let builder = WebviewWindowBuilder::new(app, "main", WebviewUrl::default()).title("podlite").inner_size(1100.0, 800.0);
+    let handle = app.clone();
+    let builder = if cfg!(feature = "red-nav") {
+        builder
+    } else {
+        builder.on_navigation(move |url| {
+            if is_own_page(url, dev_url.as_ref()) {
+                return true;
+            }
+            if let Err(e) = open_outside(&handle, url.as_str()) {
+                eprintln!("podlite: {e}");
+            }
+            false
+        })
+    };
+    let handle = app.clone();
+    let builder = if cfg!(feature = "red-new-window") {
+        builder
+    } else {
+        builder.on_new_window(move |url, _features| {
+            if let Err(e) = open_outside(&handle, url.as_str()) {
+                eprintln!("podlite: {e}");
+            }
+            NewWindowResponse::Deny
+        })
+    };
+    builder.build()
+}
+
+// A document named on the command line, read before the window loads; the interface takes it when it listens
+#[derive(Serialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+struct FilePayload {
+    content: String,
+    file_path: String,
+    file_type: &'static str,
+}
+
+#[derive(Default)]
+struct LaunchFiles(Mutex<Vec<FilePayload>>);
+
+// The first argument that is not a switch (macOS adds -psn_... to a launch from Finder); after -- the next one
+// as it is. A relative path is taken from the folder the shell started in.
+fn launch_path(args: &[String], cwd: &Path) -> Option<PathBuf> {
+    let mut rest = args.iter().skip(1);
+    while let Some(arg) = rest.next() {
+        if arg == "--" {
+            return rest.next().map(|p| cwd.join(p));
+        }
+        if !arg.starts_with('-') {
+            return Some(cwd.join(arg));
+        }
+    }
+    None
+}
+
+const MARKDOWN_EXTENSIONS: [&str; 5] = ["md", "markdown", "mkdn", "mkd", "mdown"];
+
+fn file_type(path: &Path) -> &'static str {
+    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+    if MARKDOWN_EXTENSIONS.contains(&ext.as_str()) {
+        "markdown"
+    } else {
+        "podlite"
+    }
+}
+
+fn read_launch_file(path: &Path) -> Result<FilePayload, String> {
+    let content = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+    Ok(FilePayload { content, file_path: path.to_string_lossy().into_owned(), file_type: file_type(path) })
+}
+
+#[tauri::command]
+fn take_files(launch: tauri::State<LaunchFiles>) -> Vec<FilePayload> {
+    std::mem::take(&mut *launch.0.lock().unwrap())
 }
 
 // the media type of a picture or a video by its extension; anything else goes as plain bytes
@@ -52,6 +186,46 @@ fn data_url(path: &str, bytes: &[u8]) -> String {
 #[tauri::command]
 fn read_media_as_data_url(path: String) -> Option<String> {
     std::fs::read(&path).ok().map(|bytes| data_url(&path, &bytes))
+}
+
+#[tauri::command]
+fn read_text(path: String) -> Result<String, String> {
+    std::fs::read_to_string(&path).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn exists(path: String) -> bool {
+    std::path::Path::new(&path).exists()
+}
+
+#[derive(Serialize, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+struct DirEntry {
+    name: String,
+    is_directory: bool,
+    is_file: bool,
+}
+
+// the entries in the order the system gives; the interface sorts them
+#[tauri::command]
+fn list_dir(path: String) -> Result<Vec<DirEntry>, String> {
+    let mut out = Vec::new();
+    for entry in std::fs::read_dir(&path).map_err(|e| e.to_string())? {
+        let entry = entry.map_err(|e| e.to_string())?;
+        let kind = entry.file_type().map_err(|e| e.to_string())?;
+        out.push(DirEntry {
+            name: entry.file_name().to_string_lossy().into_owned(),
+            is_directory: kind.is_dir(),
+            is_file: kind.is_file(),
+        });
+    }
+    Ok(out)
+}
+
+// answers after the watcher has taken the roots: a change made after the answer reaches the window
+#[tauri::command]
+fn watch_includes(watch: tauri::State<watch::Watch>, generation: u64, roots: Vec<watch::WatchRoot>) -> Result<(), String> {
+    watch.watch(generation, roots)
 }
 
 fn build_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
@@ -87,6 +261,8 @@ fn build_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_dialog::init())
+        .manage(LaunchFiles::default())
         .menu(|app| build_menu(app))
         // a menu item tells the window the event the interface listens to under the same name
         .on_menu_event(|app, event| {
@@ -94,7 +270,42 @@ pub fn run() {
                 let _ = window.emit(event.id().as_ref(), serde_json::json!({}));
             }
         })
-        .invoke_handler(tauri::generate_handler![home_dir, cwd, set_title, open_url, read_media_as_data_url])
+        .setup(|app| {
+            let handle = app.handle().clone();
+            // the paths go to the window as include-target-changed; an empty list asks to read everything again
+            app.manage(watch::Watch::new(move |paths| {
+                if let Some(window) = handle.get_webview_window("main") {
+                    let _ = window.emit("include-target-changed", serde_json::json!({ "absPaths": paths }));
+                }
+            }));
+            let args: Vec<String> = std::env::args().collect();
+            let cwd = std::env::current_dir().unwrap_or_default();
+            let launch_error = launch_path(&args, &cwd).and_then(|path| match read_launch_file(&path) {
+                Ok(file) => {
+                    app.state::<LaunchFiles>().0.lock().unwrap().push(file);
+                    None
+                }
+                Err(e) => Some(format!("Cannot open {}: {e}", path.display())),
+            });
+            build_main_window(app.handle())?;
+            // the window opens empty and stays usable; show, not blocking_show, which hangs the main thread
+            if let Some(message) = launch_error {
+                app.dialog().message(message).title("podlite").kind(MessageDialogKind::Error).show(|_| {});
+            }
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            home_dir,
+            cwd,
+            set_title,
+            open_url,
+            read_media_as_data_url,
+            read_text,
+            exists,
+            list_dir,
+            watch_includes,
+            take_files
+        ])
         .run(tauri::generate_context!())
         .expect("error while running the Podlite shell");
 }
@@ -112,6 +323,96 @@ mod tests {
         assert_eq!(media_type("/a/b.ico"), "image/x-icon");
         assert_eq!(media_type("/a/b.avif"), "image/avif");
         assert_eq!(media_type("/a/no-extension"), "application/octet-stream");
+    }
+
+    #[test]
+    fn a_folder_is_listed_with_the_kind_of_each_entry() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("a.podlite"), "=para a").unwrap();
+        std::fs::create_dir(dir.path().join("sub")).unwrap();
+        let mut entries = list_dir(dir.path().to_string_lossy().into_owned()).unwrap();
+        entries.sort_by(|a, b| a.name.cmp(&b.name));
+        assert_eq!(
+            entries,
+            vec![
+                DirEntry { name: "a.podlite".into(), is_directory: false, is_file: true },
+                DirEntry { name: "sub".into(), is_directory: true, is_file: false },
+            ]
+        );
+        assert_eq!(read_text(dir.path().join("a.podlite").to_string_lossy().into_owned()).unwrap(), "=para a");
+        assert!(read_text(dir.path().join("none").to_string_lossy().into_owned()).is_err());
+        assert!(list_dir(dir.path().join("none").to_string_lossy().into_owned()).is_err());
+        assert!(exists(dir.path().join("sub").to_string_lossy().into_owned()));
+    }
+
+    fn args(list: &[&str]) -> Vec<String> {
+        list.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn the_launch_document_is_the_first_argument_that_is_not_a_switch() {
+        let cwd = Path::new("/work");
+        assert_eq!(launch_path(&args(&["podlite"]), cwd), None);
+        assert_eq!(launch_path(&args(&["podlite", "-psn_0_12345", "a.podlite"]), cwd), Some("/work/a.podlite".into()));
+        assert_eq!(launch_path(&args(&["podlite", "--verbose", "/n/b c.md"]), cwd), Some("/n/b c.md".into()));
+        assert_eq!(launch_path(&args(&["podlite", "--", "-dash.podlite"]), cwd), Some("/work/-dash.podlite".into()));
+        assert_eq!(launch_path(&args(&["podlite", "docs/a.podlite", "b.podlite"]), cwd), Some("/work/docs/a.podlite".into()));
+        assert_eq!(launch_path(&args(&["podlite", "--"]), cwd), None);
+    }
+
+    #[test]
+    fn markdown_is_known_by_its_extension() {
+        for name in ["a.md", "a.MARKDOWN", "a.mkdn", "a.mkd", "a.mdown"] {
+            assert_eq!(file_type(Path::new(name)), "markdown", "{name}");
+        }
+        for name in ["a.podlite", "a.pod6", "a", "a.txt"] {
+            assert_eq!(file_type(Path::new(name)), "podlite", "{name}");
+        }
+    }
+
+    #[test]
+    fn a_launch_document_is_read_with_its_path_and_mode() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("notes.md");
+        std::fs::write(&path, "# notes").unwrap();
+        let file = read_launch_file(&path).unwrap();
+        assert_eq!(file.content, "# notes");
+        assert_eq!(file.file_path, path.to_string_lossy());
+        assert_eq!(file.file_type, "markdown");
+        assert!(read_launch_file(&dir.path().join("none.podlite")).is_err());
+    }
+
+    #[test]
+    fn a_file_address_opens_its_path_and_anything_else_the_browser() {
+        assert_eq!(target_of("file:///notes/a%20b.podlite"), Some(Target::File("/notes/a b.podlite".into())));
+        assert_eq!(target_of("file:///notes/a b.podlite"), Some(Target::File("/notes/a b.podlite".into())));
+        assert_eq!(target_of("file:/etc/hosts"), Some(Target::File("/etc/hosts".into())));
+        assert_eq!(target_of("file:///n/100%25.podlite"), Some(Target::File("/n/100%.podlite".into())));
+        assert_eq!(target_of("file:~/x.podlite"), None);
+        assert_eq!(target_of("file:b.podlite"), None);
+        assert_eq!(target_of("https://podlite.org/spec#lists"), Some(Target::Web("https://podlite.org/spec#lists".into())));
+        assert_eq!(target_of("mailto:a@b.c"), Some(Target::Web("mailto:a@b.c".into())));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_windows_path_as_the_interface_writes_it() {
+        assert_eq!(target_of("file://C:\\notes\\a b.podlite"), Some(Target::File("C:\\notes\\a b.podlite".into())));
+    }
+
+    #[test]
+    fn the_window_keeps_to_its_own_page() {
+        let dev: Url = "http://localhost:1420".parse().unwrap();
+        let own = |s: &str, dev_url: Option<&Url>| is_own_page(&s.parse().unwrap(), dev_url);
+        assert!(own("tauri://localhost/index.html", None));
+        assert!(own("tauri://localhost/index.html#part", None));
+        assert!(own("http://tauri.localhost/index.html", None));
+        assert!(own("https://tauri.localhost/", None));
+        assert!(own("http://localhost:1420/#x", Some(&dev)));
+        assert!(!own("http://localhost:1420/", None));
+        assert!(!own("http://localhost:8080/", Some(&dev)));
+        assert!(!own("https://podlite.org/", Some(&dev)));
+        assert!(!own("file:///etc/hosts", None));
     }
 
     #[test]
