@@ -287,10 +287,16 @@ pub fn run() {
                 }
                 Err(e) => Some(format!("Cannot open {}: {e}", path.display())),
             });
-            build_main_window(app.handle())?;
-            // the window opens empty and stays usable; show, not blocking_show, which hangs the main thread
+            let window = build_main_window(app.handle())?;
+            // The window opens empty and stays usable. The message is a sheet of the window: without a parent macOS
+            // shows it as a system alert that outlives the app. show, not blocking_show, which hangs the main thread.
             if let Some(message) = launch_error {
-                app.dialog().message(message).title("podlite").kind(MessageDialogKind::Error).show(|_| {});
+                app.dialog()
+                    .message(message)
+                    .title("podlite")
+                    .kind(MessageDialogKind::Error)
+                    .parent(&window)
+                    .show(|_| {});
             }
             Ok(())
         })
