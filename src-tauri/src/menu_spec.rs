@@ -224,6 +224,59 @@ pub fn find(os: Os, devtools: bool, id: &str) -> Option<Item> {
         .find(|item| matches!(item, Item::Command { id: i, .. } if *i == id))
 }
 
+// what a command does, decided apart from Tauri (lib.rs run_command carries it out)
+#[derive(Debug, PartialEq)]
+pub enum Action {
+    Nothing,
+    ToggleOpenInPreview,
+    // the Open dialog, with the window it came from if any
+    Open(Option<String>),
+    Quit,
+    NewWindow,
+    Close(String),
+    DevTools(String),
+    // the event of this name to the window
+    Emit(String, &'static str),
+    OpenUrl(&'static str),
+}
+
+// The state a command is decided in: the window the keys were pressed in (none for a menu click), the menu's target,
+// whether a quit runs, whether the window the keys came from has a dialog open.
+pub struct Context<'a> {
+    pub source: Option<&'a str>,
+    pub menu_target: Option<&'a str>,
+    pub quit_running: bool,
+    pub source_has_dialog: bool,
+}
+
+pub fn decide(os: Os, devtools: bool, id: &str, from_keys: bool, cx: &Context) -> Action {
+    let Some(Item::Command { id, run, target, .. }) = find(os, devtools, id) else { return Action::Nothing };
+    // a shortcut the window caught: only the table's keyed commands, and none while a dialog of that window is open
+    if from_keys && (cx.source_has_dialog || !key_commands(os, devtools).iter().any(|(k, _)| *k == id)) {
+        return Action::Nothing;
+    }
+    let window = || cx.source.or(cx.menu_target).map(String::from);
+    match (id, run, target) {
+        (_, Run::Native(_), _) => Action::Nothing,
+        (_, Run::Check, _) => Action::ToggleOpenInPreview,
+        (OPEN, _, _) => Action::Open(window()),
+        (QUIT, _, _) => Action::Quit,
+        // no window comes while a quit runs: it would stop the quit (D-80)
+        (NEW, _, _) if cx.quit_running => Action::Nothing,
+        (NEW, _, _) => Action::NewWindow,
+        (_, _, Target::Window) => match (id, window()) {
+            (_, None) => Action::Nothing,
+            (CLOSE_WINDOW, Some(w)) => Action::Close(w),
+            (DEVTOOLS, Some(w)) => Action::DevTools(w),
+            (_, Some(w)) => match run {
+                Run::Event => Action::Emit(w, id),
+                _ => Action::Nothing,
+            },
+        },
+        _ => link_of(id).map(Action::OpenUrl).unwrap_or(Action::Nothing),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -363,5 +416,64 @@ mod tests {
         ));
         assert!(matches!(find(Os::Mac, true, DEVTOOLS), Some(Item::Command { target: Target::Window, .. })));
         assert_eq!(find(Os::Mac, false, DEVTOOLS), None);
+    }
+
+    fn cx<'a>(source: Option<&'a str>, menu_target: Option<&'a str>) -> Context<'a> {
+        Context { source, menu_target, quit_running: false, source_has_dialog: false }
+    }
+
+    #[test]
+    fn commands_are_decided_by_their_kind_and_window() {
+        let none = cx(None, None);
+        let a = cx(None, Some("w1"));
+        assert_eq!(decide(Os::Mac, true, NEW, false, &none), Action::NewWindow, "New with no window");
+        assert_eq!(
+            decide(Os::Mac, true, "help-website", false, &none),
+            Action::OpenUrl(HOME_PAGE),
+            "Help with no window"
+        );
+        assert_eq!(decide(Os::Mac, true, "help-report-issue", false, &a), Action::OpenUrl(BUG_REPORT_URL));
+        assert_eq!(decide(Os::Mac, true, DEVTOOLS, false, &none), Action::Nothing, "DevTools with no window");
+        assert_eq!(decide(Os::Mac, true, DEVTOOLS, false, &a), Action::DevTools("w1".into()));
+        assert_eq!(decide(Os::Mac, false, DEVTOOLS, false, &a), Action::Nothing, "no devtools feature, no command");
+        assert_eq!(
+            decide(Os::Mac, true, "menu-file-save", false, &none),
+            Action::Nothing,
+            "a window command with none"
+        );
+        assert_eq!(decide(Os::Mac, true, "menu-file-save", false, &a), Action::Emit("w1".into(), "menu-file-save"));
+        assert_eq!(decide(Os::Mac, true, "edit-delete", false, &a), Action::Emit("w1".into(), "edit-delete"));
+        assert_eq!(decide(Os::Mac, true, CLOSE_WINDOW, false, &a), Action::Close("w1".into()));
+        assert_eq!(decide(Os::Mac, true, OPEN_IN_PREVIEW, false, &none), Action::ToggleOpenInPreview);
+        assert_eq!(decide(Os::Mac, true, QUIT, false, &none), Action::Quit);
+        assert_eq!(decide(Os::Mac, true, "no-such-id", false, &a), Action::Nothing);
+    }
+
+    #[test]
+    fn open_takes_the_window_the_keys_came_from_and_works_with_none() {
+        assert_eq!(decide(Os::Windows, true, OPEN, true, &cx(Some("w2"), Some("w1"))), Action::Open(Some("w2".into())));
+        assert_eq!(decide(Os::Mac, true, OPEN, false, &cx(None, Some("w1"))), Action::Open(Some("w1".into())));
+        assert_eq!(decide(Os::Mac, true, OPEN, false, &cx(None, None)), Action::Open(None));
+    }
+
+    #[test]
+    fn no_new_window_while_a_quit_runs() {
+        let quitting = Context { quit_running: true, ..cx(None, Some("w1")) };
+        assert_eq!(decide(Os::Mac, true, NEW, false, &quitting), Action::Nothing);
+        assert_eq!(decide(Os::Mac, true, NEW, false, &cx(None, Some("w1"))), Action::NewWindow);
+    }
+
+    #[test]
+    fn a_shortcut_from_a_window_with_a_dialog_or_of_another_kind_does_nothing() {
+        let busy = Context { source_has_dialog: true, ..cx(Some("w1"), Some("w2")) };
+        assert_eq!(decide(Os::Windows, true, "menu-file-save", true, &busy), Action::Nothing, "its dialog is open");
+        let other = cx(Some("w2"), Some("w1"));
+        assert_eq!(
+            decide(Os::Windows, true, "menu-file-save", true, &other),
+            Action::Emit("w2".into(), "menu-file-save")
+        );
+        // a key-sent id that has no shortcut, or is the system's, is not run
+        assert_eq!(decide(Os::Windows, true, "help-website", true, &other), Action::Nothing);
+        assert_eq!(decide(Os::Windows, true, OPEN_IN_PREVIEW, true, &other), Action::Nothing);
     }
 }

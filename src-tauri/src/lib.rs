@@ -481,70 +481,63 @@ fn open_with_dialog(app: &AppHandle, from: Option<String>) {
     });
 }
 
-// A command of the menu table, from the menu or from a window's keys (plan D-81). source is the window the keys were
-// pressed in; a menu click has none and the command goes to the menu's target (the focused window, else the last).
+// A command of the menu table, from the menu or from a window's keys (plan D-81): decided in menu_spec.rs, carried out
+// here. source is the window the keys were pressed in; a menu click has none and the command goes to the menu's target
+// (the focused window, else the last focused).
 pub(crate) fn run_command(app: &AppHandle, id: &str, source: Option<String>) {
+    use menu_spec::Action;
     let shell = app.state::<Arc<windows::Shell>>();
-    let Some(Item::Command { run, .. }) = menu_spec::find(menu_spec::this_os(), cfg!(feature = "devtools"), id) else {
-        return;
+    let menu_target = shell.menu_target();
+    let cx = menu_spec::Context {
+        source: source.as_deref(),
+        menu_target: menu_target.as_deref(),
+        quit_running: shell.quit_running(),
+        source_has_dialog: source.as_deref().is_some_and(|l| shell.has_dialog(l)),
     };
-    let target = || source.clone().or_else(|| shell.menu_target());
-    match (id, run) {
-        (_, Run::Native(_)) => {}
-        (menu_spec::OPEN_IN_PREVIEW, _) => shell.set_open_in_preview(!shell.open_in_preview()),
-        (menu_spec::OPEN, _) => open_with_dialog(app, target()),
-        (menu_spec::QUIT, _) => app.exit(0),
-        (menu_spec::NEW, _) => {
-            // no window comes while a quit runs: it would stop the quit (D-80)
-            if shell.quit_running() {
-                return windows::log("new window refused: a quit runs");
-            }
+    let action = menu_spec::decide(menu_spec::this_os(), cfg!(feature = "devtools"), id, source.is_some(), &cx);
+    let window = |label: &str| app.get_webview_window(label);
+    match action {
+        Action::Nothing => {}
+        Action::ToggleOpenInPreview => shell.set_open_in_preview(!shell.open_in_preview()),
+        Action::Open(from) => open_with_dialog(app, from),
+        Action::Quit => app.exit(0),
+        Action::NewWindow => {
             if let Err(e) = windows::open_window(app, None, None) {
                 windows::log(format!("no new window: {e}"));
             }
         }
         // Close Window asks the window to close, which goes where its close button goes (the unsaved question)
-        (menu_spec::CLOSE_WINDOW, _) => {
-            if let Some(window) = target().and_then(|l| app.get_webview_window(&l)) {
-                let _ = window.close();
+        Action::Close(label) => {
+            if let Some(w) = window(&label) {
+                let _ = w.close();
             }
         }
-        (menu_spec::DEVTOOLS, _) =>
+        Action::DevTools(_label) =>
         {
             #[cfg(feature = "devtools")]
-            if let Some(window) = target().and_then(|l| app.get_webview_window(&l)) {
-                window.open_devtools();
+            if let Some(w) = window(&_label) {
+                w.open_devtools();
             }
         }
-        (_, Run::Event) => {
-            if let Some(label) = target() {
-                let _ = app.emit_to(label.as_str(), id, serde_json::json!({}));
-                if cfg!(feature = "red-keys-double") {
-                    let _ = app.emit_to(label.as_str(), id, serde_json::json!({}));
-                }
+        Action::Emit(label, event) => {
+            let _ = app.emit_to(label.as_str(), event, serde_json::json!({}));
+            if cfg!(feature = "red-keys-double") {
+                let _ = app.emit_to(label.as_str(), event, serde_json::json!({}));
             }
         }
-        _ => {
-            if let Some(url) = menu_spec::link_of(id) {
-                if let Err(e) = open_outside(app, url) {
-                    eprintln!("podlite: {e}");
-                }
+        Action::OpenUrl(url) => {
+            if let Err(e) = open_outside(app, url) {
+                eprintln!("podlite: {e}");
             }
         }
     }
 }
 
 // a shortcut caught by the window itself where the menu does not get it (Windows): the window it was pressed in is
-// known from Tauri; a window with a dialog of its own open takes no command until the dialog closes
+// known from Tauri; what it may send and when is decided with the rest (menu_spec.rs decide)
 #[tauri::command]
-fn menu_command(app: AppHandle, window: WebviewWindow, shell: tauri::State<Arc<windows::Shell>>, id: String) {
-    if shell.has_dialog(window.label()) {
-        return;
-    }
-    let keyed = menu_spec::key_commands(menu_spec::this_os(), cfg!(feature = "devtools"));
-    if keyed.iter().any(|(k, _)| *k == id) {
-        run_command(&app, &id, Some(window.label().to_string()));
-    }
+fn menu_command(app: AppHandle, window: WebviewWindow, id: String) {
+    run_command(&app, &id, Some(window.label().to_string()));
 }
 
 // what the window's key handler takes: the commands with a shortcut, and whether it runs on this system
