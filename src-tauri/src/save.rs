@@ -185,14 +185,15 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("a.podlite");
         fs::write(&path, "old").unwrap();
-        // an entry the folder does not give a new file: only a carried list has it
-        let added = Command::new("chmod").args(["+a", "user:nobody allow read"]).arg(&path).status().unwrap();
+        // an entry the folder does not give a new file: only a carried list has it; its right is an unusual one, so no
+        // other entry stands in for it, and it is found by that right, not by the name ls resolves for its user (once
+        // in a full test run ls printed the user's UUID instead of nobody)
+        let added = Command::new("chmod").args(["+a", "user:nobody allow readsecurity"]).arg(&path).status().unwrap();
         assert!(added.success());
-        // the entry, not the name ls gives its user: once in a full test run ls printed the user's UUID instead of nobody
         let list = |p: &Path| String::from_utf8(Command::new("ls").arg("-le").arg(p).output().unwrap().stdout).unwrap();
-        assert!(list(&path).contains(" allow read"));
+        assert!(list(&path).contains(" allow readsecurity"));
         write_atomically(&path, b"new").unwrap();
-        assert!(list(&path).contains(" allow read"), "{}", list(&path));
+        assert!(list(&path).contains(" allow readsecurity"), "{}", list(&path));
     }
 
     // On a small disk image, as Axona does: hdiutil create -size 4m -fs HFS+, attach, fill all but a little, then
