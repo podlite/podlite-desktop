@@ -438,6 +438,7 @@ impl Shell {
         }
         let quitting = self.barrier.lock().unwrap().holds_closes();
         let on = self.closes.lock().unwrap().requested(label, quitting);
+        log(format!("close {label}: {on:?}"));
         match on {
             OnClose::Let => {}
             OnClose::Hold => api.prevent_close(),
@@ -452,6 +453,7 @@ impl Shell {
     pub fn close_answer(&self, app: &AppHandle, label: &str, request: u64, ok: bool) {
         let quitting = self.barrier.lock().unwrap().holds_closes();
         let answer = self.closes.lock().unwrap().answered(label, request, ok, quitting);
+        log(format!("close {label} answered {ok}: {answer:?}"));
         match answer {
             OnCloseAnswer::Close => {
                 if let Some(window) = app.get_webview_window(label) {
