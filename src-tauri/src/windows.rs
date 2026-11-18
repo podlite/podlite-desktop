@@ -545,9 +545,31 @@ pub fn restore(app: &AppHandle, session: &Session, launch: Option<PathBuf>) -> t
 }
 
 pub fn on_run_event(app: &AppHandle, event: &RunEvent) {
-    if let RunEvent::ExitRequested { api, .. } = event {
-        let shell = Arc::clone(&app.state::<Arc<Shell>>());
-        shell.exit_requested(app, api);
+    match event {
+        // the last window closed: on macOS the app stays without windows, as Mac apps do (Electron did too)
+        RunEvent::ExitRequested { api, code: None, .. } if cfg!(target_os = "macos") => {
+            log("the last window closed: the app stays");
+            api.prevent_exit();
+        }
+        RunEvent::ExitRequested { api, .. } => {
+            let shell = Arc::clone(&app.state::<Arc<Shell>>());
+            shell.exit_requested(app, api);
+        }
+        // a click on the Dock icon: with no window at all one empty window; the windows there are shown, none is made
+        #[cfg(target_os = "macos")]
+        RunEvent::Reopen { .. } => {
+            let labels = app.state::<Arc<Shell>>().labels();
+            log(format!("reopen with {} windows", labels.len()));
+            if labels.is_empty() {
+                if let Err(e) = open_window(app, None, None) {
+                    log(format!("no window on reopen: {e}"));
+                }
+            } else if let Some(window) = labels.iter().find_map(|l| app.get_webview_window(l)) {
+                let _ = window.unminimize();
+                let _ = window.set_focus();
+            }
+        }
+        _ => {}
     }
 }
 
