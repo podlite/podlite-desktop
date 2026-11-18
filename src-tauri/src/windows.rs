@@ -30,6 +30,8 @@ struct Geometry {
 }
 
 struct OneWindow {
+    // the page listens: it asked for its files (lib.rs take_files)
+    ready: bool,
     docs: Arc<doc::Documents>,
     watch: Arc<watch::Watch>,
     launch: Vec<FilePayload>,
@@ -144,7 +146,10 @@ impl Shell {
     }
 
     pub fn take_files(&self, label: &str) -> Vec<FilePayload> {
-        self.windows.lock().unwrap().get_mut(label).map(|w| std::mem::take(&mut w.launch)).unwrap_or_default()
+        let mut windows = self.windows.lock().unwrap();
+        let Some(w) = windows.get_mut(label) else { return Vec::new() };
+        w.ready = true;
+        std::mem::take(&mut w.launch)
     }
 
     // a file read for a window and claimed for it; a file it cannot read gives the error back
@@ -382,10 +387,17 @@ impl Shell {
                     Err(e) => log(format!("last version not written: {e}")),
                 }
             }
-            let then = shell.barrier.lock().unwrap().written(attempt);
+            // the quit is decided and the exit allowed in one step, so macOS's time cannot run out in between
+            let then = {
+                let mut barrier = shell.barrier.lock().unwrap();
+                let then = barrier.written(attempt);
+                if then == Some(Then::Exit) {
+                    shell.exit.lock().unwrap().written();
+                }
+                then
+            };
             match then {
                 Some(Then::Exit) => {
-                    shell.exit.lock().unwrap().written();
                     if !shell.answer_system(&app, true) {
                         app.exit(0);
                     }
@@ -422,10 +434,16 @@ impl Shell {
             std::thread::sleep(std::time::Duration::from_millis(250));
             let outcome = shell.barrier.lock().unwrap().tick(shell.now());
             shell.apply(&app, outcome);
-            let barrier = shell.barrier.lock().unwrap();
-            if !barrier.holds_closes() && !barrier.waits_for_system() {
+            let needed = |shell: &Shell| {
+                let barrier = shell.barrier.lock().unwrap();
+                barrier.holds_closes() || barrier.waits_for_system()
+            };
+            if !needed(&shell) {
                 shell.ticking.store(false, Ordering::SeqCst);
-                return;
+                // an attempt that started meanwhile found the flag still set and no thread of its own: this one goes on
+                if !needed(&shell) || shell.ticking.swap(true, Ordering::SeqCst) {
+                    return;
+                }
             }
         });
     }
@@ -435,6 +453,11 @@ impl Shell {
     fn close_requested(&self, app: &AppHandle, label: &str, api: &tauri::CloseRequestApi) {
         if cfg!(feature = "red-close") {
             return;
+        }
+        // a page not listening yet holds no text anyone typed, and would never answer: the window closes
+        let ready = self.windows.lock().unwrap().get(label).is_some_and(|w| w.ready);
+        if !ready {
+            return log(format!("close {label}: the page does not listen yet"));
         }
         let quitting = self.barrier.lock().unwrap().holds_closes();
         let on = self.closes.lock().unwrap().requested(label, quitting);
@@ -577,7 +600,7 @@ fn make_window(
             .windows
             .lock()
             .unwrap()
-            .insert(label.clone(), OneWindow { docs, watch, launch: Vec::new(), snapshot, geometry });
+            .insert(label.clone(), OneWindow { ready: false, docs, watch, launch: Vec::new(), snapshot, geometry });
     }
     // a window made during a quit attempt was not asked: the attempt stops
     let appeared = shell.barrier.lock().unwrap().appeared(&label);
@@ -780,6 +803,7 @@ mod tests {
         let docs = Arc::new(doc::Documents::new(|_| true));
         let watch = Arc::new(watch::Watch::new(|_| {}));
         let one = OneWindow {
+            ready: false,
             docs: Arc::clone(&docs),
             watch,
             launch: Vec::new(),

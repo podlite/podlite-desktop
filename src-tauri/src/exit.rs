@@ -55,6 +55,8 @@ enum State {
     Collecting(Collecting),
     // every window said ready; the last session is being written or the purpose carried out
     Going(BTreeSet<String>),
+    // the session is written and the app ends: nothing stops it any more
+    Done,
 }
 
 #[derive(Debug)]
@@ -166,7 +168,8 @@ impl Barrier {
     // the time passes: a window that owes its step too long, or a quit macOS waits for too long, stops the attempt
     pub fn tick(&mut self, now: u64) -> Outcome {
         if let Some(since) = self.system_since {
-            if now.saturating_sub(since) >= SYSTEM_TIME && !matches!(self.state, State::Idle) {
+            let running = matches!(self.state, State::Collecting(_) | State::Going(_));
+            if now.saturating_sub(since) >= SYSTEM_TIME && running {
                 return self.block(None, "macOS cannot wait longer");
             }
         }
@@ -201,12 +204,16 @@ impl Barrier {
     }
 
     // The last session of an attempt that went is written: what follows, once; nothing for an attempt stopped since.
+    // A quit is decided here for good: macOS's time running out after this no longer stops it.
     pub fn written(&mut self, attempt: u64) -> Option<Then> {
         if attempt != self.attempt || !matches!(self.state, State::Going(_)) {
             return None;
         }
         Some(match self.purpose {
-            Purpose::Quit => Then::Exit,
+            Purpose::Quit => {
+                self.state = State::Done;
+                Then::Exit
+            }
             Purpose::Update => Then::Install,
         })
     }
@@ -258,7 +265,9 @@ pub enum OnCloseAnswer {
 
 impl Closes {
     pub fn requested(&mut self, window: &str, quitting: bool) -> OnClose {
+        // a yes given before the quit does not outlive it: after the quit stops the window works on and is asked again
         if quitting {
+            self.allowed.remove(window);
             return OnClose::Hold;
         }
         if self.allowed.remove(window) {
@@ -426,6 +435,12 @@ mod tests {
         assert!(matches!(b.answer(2, "w1", true, "", 2 * SYSTEM_TIME + 1), Outcome::Go { .. }));
         assert!(matches!(b.tick(3 * SYSTEM_TIME), Outcome::Blocked { .. }));
         assert_eq!(b.written(2), None);
+        // written first: the quit is decided and the time running out after it changes nothing
+        b.start(Purpose::Quit, ws(&["w1"]), true, 4 * SYSTEM_TIME);
+        assert!(matches!(b.answer(3, "w1", true, "", 4 * SYSTEM_TIME + 1), Outcome::Go { .. }));
+        assert_eq!(b.written(3), Some(Then::Exit));
+        assert_eq!(b.tick(6 * SYSTEM_TIME), Outcome::Pending);
+        assert!(b.holds_closes());
     }
 
     #[test]
@@ -439,6 +454,16 @@ mod tests {
         assert_eq!(c.answered("w1", 2, true, false), OnCloseAnswer::Close);
         assert_eq!(c.requested("w1", false), OnClose::Let, "the close that follows the yes goes through");
         assert_eq!(c.requested("w1", false), OnClose::Ask(3), "once");
+    }
+
+    #[test]
+    fn a_yes_to_closing_given_before_a_quit_does_not_let_a_later_close_through() {
+        let mut c = Closes::default();
+        assert_eq!(c.requested("w1", false), OnClose::Ask(1));
+        assert_eq!(c.answered("w1", 1, true, false), OnCloseAnswer::Close);
+        // the quit starts before the close that follows the yes comes
+        assert_eq!(c.requested("w1", true), OnClose::Hold);
+        assert_eq!(c.requested("w1", false), OnClose::Ask(2), "after the quit stopped the window is asked again");
     }
 
     #[test]
