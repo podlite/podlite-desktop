@@ -465,6 +465,20 @@ pub fn open_file(app: &AppHandle, from: Option<&str>, path: &Path) {
         }
         OpenTo::AfterSave => shell.registry.lock().unwrap().open_after_save(&target),
         OpenTo::Into(label) if app.get_webview_window(&label).is_none() => {
+            // a file that cannot be read makes no window: the message goes to the window the Open came from
+            let from_window = from.and_then(|f| app.get_webview_window(f));
+            if let (Some(window), Err(e)) = (from_window, std::fs::File::open(path)) {
+                let mut registry = shell.registry.lock().unwrap();
+                registry.release(&target, &label);
+                registry.remove(&label);
+                drop(registry);
+                crate::tell_error(
+                    &window,
+                    format!("Cannot open {}", crate::file_name(path)),
+                    crate::read_error_detail(&e),
+                );
+                return;
+            }
             if let Err(e) = make_window(app, label.clone(), None, Some(path)) {
                 log(format!("no window for {}: {e}", path.display()));
                 shell.registry.lock().unwrap().release(&target, &label);
