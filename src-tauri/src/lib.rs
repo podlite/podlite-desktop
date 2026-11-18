@@ -519,6 +519,9 @@ pub(crate) fn run_command(app: &AppHandle, id: &str, source: Option<String>) {
         (_, Run::Event) => {
             if let Some(label) = target() {
                 let _ = app.emit_to(label.as_str(), id, serde_json::json!({}));
+                if cfg!(feature = "red-keys-double") {
+                    let _ = app.emit_to(label.as_str(), id, serde_json::json!({}));
+                }
             }
         }
         _ => {

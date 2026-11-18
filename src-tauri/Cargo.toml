@@ -50,3 +50,5 @@ red-background = []
 red-close = []
 red-quit-nowait = []
 red-barrier = []
+# control build for the menu (D-81): a window command goes to the window twice
+red-keys-double = []
