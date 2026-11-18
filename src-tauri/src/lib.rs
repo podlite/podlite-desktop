@@ -111,6 +111,12 @@ pub(crate) fn build_window(app: &AppHandle, label: &str) -> tauri::Result<Webvie
             false
         })
     };
+    // a page that (re)loads does not listen until it asks for its files again (a close then goes through, windows.rs)
+    let builder = builder.on_page_load(|window, payload| {
+        if payload.event() == tauri::webview::PageLoadEvent::Started {
+            window.app_handle().state::<Arc<windows::Shell>>().page_loading(window.label());
+        }
+    });
     let handle = app.clone();
     let builder = if cfg!(feature = "red-new-window") {
         builder
