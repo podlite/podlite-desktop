@@ -83,8 +83,10 @@ impl Shell {
                 .into_iter()
                 .map(|label| {
                     let w = &windows[label];
+                    // a window with no document yet keeps the file it is being given: a Quit or a crash before the
+                    // window takes it would otherwise bring the window back empty
                     WindowEntry {
-                        file_path: w.docs.path().map(|p| p.to_string_lossy().into_owned()),
+                        file_path: w.docs.path().or_else(|| w.docs.offered()).map(|p| p.to_string_lossy().into_owned()),
                         bounds: w.geometry.bounds,
                         is_maximized: w.geometry.maximized,
                         is_full_screen: w.geometry.full_screen,
@@ -124,6 +126,7 @@ impl Shell {
         }
         file.editor_state = editor_state;
         file.open_in_preview = self.open_in_preview();
+        self.changed();
         Ok(file)
     }
 
@@ -139,6 +142,7 @@ impl Shell {
 
     pub fn decline(&self, app: &AppHandle, label: &str, offer_id: u64) {
         let Some(path) = self.docs(label).and_then(|d| d.decline(offer_id)) else { return };
+        self.changed();
         let reopen = self.registry.lock().unwrap().release(&path, label);
         if reopen {
             open_file(app, None, &path);
@@ -529,6 +533,33 @@ mod tests {
         assert_eq!(inner_for(&kept, (2000, 1500), (1980, 1432), 2.0), (890.0, 606.0));
         // no frame (as macOS reports): the inner size is the outer one
         assert_eq!(inner_for(&kept, (1800, 1280), (1800, 1280), 2.0), (900.0, 640.0));
+    }
+
+    #[test]
+    fn a_window_keeps_the_file_it_is_given_in_the_session_until_it_takes_or_turns_it_down() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("a.podlite");
+        std::fs::write(&file, "=head1 A").unwrap();
+        let held = save::save_target(&file).unwrap().to_string_lossy().into_owned();
+        let shell = Shell::new(Writer::start(dir.path().join("data"), |_| {}), false);
+        let docs = Arc::new(doc::Documents::new(|_| true));
+        let watch = Arc::new(watch::Watch::new(|_| {}));
+        let one = OneWindow {
+            docs: Arc::clone(&docs),
+            watch,
+            launch: Vec::new(),
+            snapshot: None,
+            geometry: Geometry::default(),
+        };
+        shell.windows.lock().unwrap().insert("w1".into(), one);
+        shell.registry.lock().unwrap().add("w1");
+        let first = shell.offer("w1", &file, None).unwrap();
+        assert_eq!(shell.session().windows[0].file_path.as_deref(), Some(held.as_str()));
+        docs.decline(first.offer_id);
+        assert_eq!(shell.session().windows[0].file_path, None, "turned down: the window is empty");
+        let second = shell.offer("w1", &file, None).unwrap();
+        shell.accept("w1", second.offer_id).unwrap();
+        assert_eq!(shell.session().windows[0].file_path.as_deref(), Some(held.as_str()), "taken: the document");
     }
 
     #[test]
