@@ -77,6 +77,13 @@ export const createTauriPlatform = (api: TauriApi, start: TauriStart): Platform 
     documentDeclined: offerId => {
       api.invoke('document_declined', { offerId }).catch(() => console.warn(notYet('documentDeclined')))
     },
+    menuCommand: id => {
+      api.invoke('menu_command', { id }).catch(() => console.warn(notYet('menuCommand')))
+    },
+    keyCommands: () =>
+      api
+        .invoke<{ on: boolean; commands: { id: string; shift: boolean; key: string }[] }>('key_commands')
+        .catch(() => ({ on: false, commands: [] })),
     closeReady: (request, ok) => {
       api.invoke('close_ready', { request, ok }).catch(() => console.warn(notYet('closeReady')))
     },

@@ -89,6 +89,11 @@ impl Barrier {
         }
     }
 
+    // a dialog of the shell is open in the window: a command from its keys waits until it closes (plan D-81)
+    pub fn has_dialog(&self, window: &str) -> bool {
+        self.dialogs.contains_key(window)
+    }
+
     pub fn waits_for_system(&self) -> bool {
         self.system_since.is_some()
     }
@@ -475,5 +480,24 @@ mod tests {
         assert_eq!(c.requested("w2", false), OnClose::Ask(2), "not let through by the yes the quit stopped");
         c.gone("w2");
         assert_eq!(c.answered("w2", 2, true, false), OnCloseAnswer::Stale);
+    }
+
+    #[test]
+    fn a_dialog_of_one_window_holds_its_commands_and_not_the_others() {
+        let mut b = Barrier::default();
+        b.dialog("w1", true, 0);
+        assert!(b.has_dialog("w1"));
+        assert!(!b.has_dialog("w2"));
+        b.dialog("w1", false, 1);
+        assert!(!b.has_dialog("w1"), "closed: its commands go again");
+    }
+
+    #[test]
+    fn no_new_window_comes_while_a_quit_runs_and_one_does_after_it_stopped() {
+        let mut b = Barrier::default();
+        b.start(Purpose::Quit, ws(&["w1"]), false, 0);
+        assert!(b.holds_closes(), "New is refused: holds_closes is what the shell asks");
+        b.answer(1, "w1", false, "cancel", 1);
+        assert!(!b.holds_closes());
     }
 }

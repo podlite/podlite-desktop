@@ -248,6 +248,15 @@ impl Shell {
         self.registry.lock().unwrap().focus(label, focused);
     }
 
+    // a quit attempt runs (D-80): no new window comes meanwhile
+    pub fn quit_running(&self) -> bool {
+        self.barrier.lock().unwrap().holds_closes()
+    }
+
+    pub fn has_dialog(&self, label: &str) -> bool {
+        self.barrier.lock().unwrap().has_dialog(label)
+    }
+
     pub fn menu_target(&self) -> Option<String> {
         self.registry.lock().unwrap().menu_target()
     }

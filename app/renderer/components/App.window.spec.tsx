@@ -466,3 +466,38 @@ describe('the window: closing and quitting with unsaved text', () => {
     }
   })
 })
+
+describe('the window: the menu shortcuts it catches itself, and Delete', () => {
+  const press = (key: string, code: string) =>
+    new KeyboardEvent('keydown', { key, code, ctrlKey: true, bubbles: true, cancelable: true })
+
+  it('the window listens for the shortcuts of the shell when the shell says so, and not otherwise', async () => {
+    const commands = [{ id: 'menu-file-save', shift: false, key: 's' }]
+    for (const on of [true, false]) {
+      const menuCommand = vi.fn()
+      const w = await mountWindow({ menuCommand, keyCommands: vi.fn(() => Promise.resolve({ on, commands })) })
+      try {
+        await settle()
+        document.querySelector('.cm-content')!.dispatchEvent(press('s', 'KeyS'))
+        expect(menuCommand.mock.calls).toEqual(on ? [['menu-file-save']] : [])
+      } finally {
+        w.unmount()
+      }
+    }
+  })
+
+  it('Delete deletes the selection of the editor', async () => {
+    const w = await mountWindow()
+    try {
+      await w.send('file', { content: 'one two', filePath: '/n/a.podlite', fileType: 'podlite', offerId: 1 })
+      await settle()
+      const view = EditorView.findFromDOM(document.querySelector('.cm-editor') as HTMLElement)!
+      view.dispatch({ selection: { anchor: 3, head: 7 } })
+      await w.send('edit-delete', {})
+      await settle()
+      expect(w.editorText()).toBe('one')
+    } finally {
+      w.unmount()
+    }
+  })
+})
