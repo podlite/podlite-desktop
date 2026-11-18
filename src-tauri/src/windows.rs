@@ -155,11 +155,17 @@ impl Shell {
 
     pub fn decline(&self, app: &AppHandle, label: &str, offer_id: u64) {
         let Some(path) = self.docs(label).and_then(|d| d.decline(offer_id)) else { return };
-        self.changed();
-        let reopen = self.registry.lock().unwrap().release(&path, label);
+        let reopen = self.release(&path, label);
         if reopen {
             open_file(app, None, &path);
         }
+    }
+
+    // a claim on a file being opened ends: the session no longer has the file, and the writer gets that version
+    fn release(&self, path: &Path, label: &str) -> bool {
+        let reopen = self.registry.lock().unwrap().release(path, label);
+        self.changed();
+        reopen
     }
 
     // Claims the file a save writes into: refused while another window holds or claims it
@@ -410,7 +416,7 @@ fn make_window(
             Err(e) => {
                 // the claim made when the file was routed here goes with the offer that did not come
                 let target = save::save_target(path).unwrap_or_else(|_| path.to_path_buf());
-                shell.registry.lock().unwrap().release(&target, &label);
+                shell.release(&target, &label);
                 if e.kind() != std::io::ErrorKind::NotFound {
                     refused = Some((path.to_path_buf(), e));
                 }
@@ -472,6 +478,7 @@ pub fn open_file(app: &AppHandle, from: Option<&str>, path: &Path) {
                 registry.release(&target, &label);
                 registry.remove(&label);
                 drop(registry);
+                shell.changed();
                 crate::tell_error(
                     &window,
                     format!("Cannot open {}", crate::file_name(path)),
@@ -481,7 +488,7 @@ pub fn open_file(app: &AppHandle, from: Option<&str>, path: &Path) {
             }
             if let Err(e) = make_window(app, label.clone(), None, Some(path)) {
                 log(format!("no window for {}: {e}", path.display()));
-                shell.registry.lock().unwrap().release(&target, &label);
+                shell.release(&target, &label);
             }
         }
         OpenTo::Into(label) => match shell.offer(&label, path, None) {
@@ -489,7 +496,7 @@ pub fn open_file(app: &AppHandle, from: Option<&str>, path: &Path) {
                 let _ = app.emit_to(label.as_str(), "file", payload);
             }
             Err(e) => {
-                shell.registry.lock().unwrap().release(&target, &label);
+                shell.release(&target, &label);
                 if let Some(window) = app.get_webview_window(&label) {
                     crate::tell_error(
                         &window,
