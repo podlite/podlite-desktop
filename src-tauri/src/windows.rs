@@ -237,6 +237,13 @@ impl Shell {
         taken
     }
 
+    // the page of a window (re)loads: until it asks for its files again it does not listen
+    pub fn page_loading(&self, label: &str) {
+        if let Some(w) = self.windows.lock().unwrap().get_mut(label) {
+            w.ready = false;
+        }
+    }
+
     pub fn focus(&self, label: &str, focused: bool) {
         self.registry.lock().unwrap().focus(label, focused);
     }
@@ -359,18 +366,26 @@ impl Shell {
     // Every window said ready. Under the registry's lock the windows are checked against the ones that agreed and no
     // new window or document comes in; then the last session is written and the purpose carried out, once.
     fn go(self: &Arc<Self>, app: &AppHandle, attempt: u64) {
-        let Some(agreed) = self.barrier.lock().unwrap().going_with(attempt) else { return };
-        {
+        // under the barrier's lock, so macOS's time cannot stop the attempt between the check and the start of the write
+        // (locks: barrier, then registry and exit)
+        let outcome = {
+            let mut barrier = self.barrier.lock().unwrap();
+            let Some(agreed) = barrier.going_with(attempt) else { return };
             let mut registry = self.registry.lock().unwrap();
             if registry.labels().into_iter().collect::<std::collections::BTreeSet<_>>() != agreed {
                 drop(registry);
-                let outcome = self.barrier.lock().unwrap().failed(attempt, "the windows changed");
-                return self.apply(app, outcome);
+                barrier.failed(attempt, "the windows changed")
+            } else {
+                registry.quit();
+                drop(registry);
+                if !self.exit.lock().unwrap().writing() {
+                    return;
+                }
+                Outcome::Pending
             }
-            registry.quit();
-        }
-        if !self.exit.lock().unwrap().writing() {
-            return;
+        };
+        if outcome != Outcome::Pending {
+            return self.apply(app, outcome);
         }
         for label in self.labels() {
             if let Some(window) = app.get_webview_window(&label) {
