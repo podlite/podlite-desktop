@@ -77,7 +77,7 @@ impl Receiver {
         std::mem::take(&mut self.pending)
     }
 
-    #[cfg(test)]
+    // what waits to be carried out (a quit that goes drops it, and says how much)
     pub fn waiting(&self) -> usize {
         self.pending.len()
     }

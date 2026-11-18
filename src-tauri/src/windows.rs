@@ -413,6 +413,11 @@ impl Shell {
             } else {
                 registry.quit();
                 drop(registry);
+                // what came from the system while the windows were asked goes no further: the app quits
+                let waiting = app.state::<Mutex<Receiver>>().lock().unwrap().waiting();
+                if waiting > 0 {
+                    log(format!("{waiting} request(s) from the system dropped: the app quits"));
+                }
                 if !self.exit.lock().unwrap().writing() {
                     return;
                 }
@@ -771,6 +776,8 @@ pub fn restore(app: &AppHandle, session: &Session) -> tauri::Result<()> {
         open_window(app, Some(entry), file.as_deref())?;
     }
     let early = app.state::<Mutex<Receiver>>().lock().unwrap().take_startup();
+    // a second launch with no document that came during the start: the window comes to the front once there is one
+    let activate = early.iter().any(|r| *r == Request::Activate);
     let paths: Vec<PathBuf> = early
         .into_iter()
         .flat_map(|r| match r {
@@ -794,6 +801,12 @@ pub fn restore(app: &AppHandle, session: &Session) -> tauri::Result<()> {
     if shell.labels().is_empty() {
         let label = open_window(app, None, None)?;
         *shell.startup.lock().unwrap() = Some(label);
+    }
+    if activate {
+        if let Some(window) = shell.labels().into_iter().find_map(|l| app.get_webview_window(&l)) {
+            let _ = window.unminimize();
+            let _ = window.set_focus();
+        }
     }
     Ok(())
 }

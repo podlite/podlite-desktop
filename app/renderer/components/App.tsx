@@ -775,11 +775,15 @@ const App = () => {
     let gone = false
     getPlatform()
       .pageReady()
-      .then(() => {
-        if (gone) return
-        startingRef.current = false
-        showFrozen()
-      })
+      .then(
+        () => {
+          if (gone) return
+          startingRef.current = false
+          showFrozen()
+        },
+        // the shell does not know the page listens: it stays frozen, so nothing typed can be closed without a question
+        error => console.error('The window could not tell the shell it listens:', error),
+      )
     return () => {
       gone = true
     }

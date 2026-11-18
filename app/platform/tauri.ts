@@ -33,6 +33,10 @@ export const createTauriPlatform = (api: TauriApi, start: TauriStart): Platform 
   const files: unknown[] = []
   let asking = Promise.resolve()
   let failures = 0
+  // one retry waits at a time; the message comes once, when the tries run out
+  let retry: ReturnType<typeof setTimeout> | undefined
+  // a subscription the shell refused: the page cannot say it listens (pageReady fails, the page stays frozen)
+  const refused = new Set<string>()
   const deliverFiles = () => {
     const listener = Array.from(subscriptions.get('file')?.keys() ?? []).pop()
     if (!listener) return
@@ -44,14 +48,23 @@ export const createTauriPlatform = (api: TauriApi, start: TauriStart): Platform 
       .then(
         taken => {
           failures = 0
+          clearTimeout(retry)
+          retry = undefined
           files.push(...taken)
         },
         () => {
           failures += 1
           if (failures <= 3) {
-            setTimeout(askForFiles, 1000 * 2 ** (failures - 1))
+            if (retry === undefined)
+              retry = setTimeout(() => {
+                retry = undefined
+                askForFiles()
+              }, 1000 * 2 ** (failures - 1))
             return
           }
+          clearTimeout(retry)
+          retry = undefined
+          if (failures > 4) return
           console.error('take_files: the shell did not give the documents it holds for this window')
           api
             .invoke('show_message_box', {
@@ -81,16 +94,22 @@ export const createTauriPlatform = (api: TauriApi, start: TauriStart): Platform 
           if (entry.dropped) unlisten()
           else entry.unlisten = unlisten
         })
-        .catch(() => console.warn(notYet(`listen to ${channel}`)))
+        .catch(() => {
+          refused.add(channel)
+          console.warn(notYet(`listen to ${channel}`))
+        })
       if (!unconfirmed.has(channel)) unconfirmed.set(channel, new Set())
       unconfirmed.get(channel)!.add(confirmed)
       confirmed.then(() => unconfirmed.get(channel)!.delete(confirmed))
     },
     // after every subscription the page made is confirmed: the shell is told the page listens, then the first take
+    // fails when a subscription or the shell's answer did not come: the page then stays frozen, as the shell would
+    // let it close without asking
     pageReady: async () => {
       await Promise.all(Array.from(unconfirmed.values()).flatMap(set => Array.from(set)))
-      await api.listen('files-available', () => askForFiles()).catch(() => console.warn(notYet('listen to files')))
-      await api.invoke('page_ready').catch(() => console.warn(notYet('pageReady')))
+      if (refused.size > 0) throw new Error(`the shell refused to send ${Array.from(refused).join(', ')}`)
+      await api.listen('files-available', () => askForFiles())
+      await api.invoke('page_ready')
       askForFiles()
     },
     retakeFiles: () => askForFiles(),

@@ -163,6 +163,8 @@ describe('the Tauri platform layer', () => {
     t.api.invoke = vi.fn((command: string) =>
       command === 'take_files'
         ? new Promise(resolve => asks.push(resolve))
+        : command === 'page_ready'
+        ? Promise.resolve(undefined)
         : Promise.reject(new Error(`no ${command}`)),
     ) as TauriApi['invoke']
     return { ...t, asks }
@@ -218,6 +220,48 @@ describe('the Tauri platform layer', () => {
     await flush()
     // the same offer twice: the window passes over the one it has answered
     expect(listener).toHaveBeenCalledTimes(2)
+  })
+
+  it('the page cannot say it listens when a subscription or the shell refuses', async () => {
+    const t = fakeTauri()
+    t.api.listen = vi.fn(() => Promise.reject(new Error('no'))) as TauriApi['listen']
+    const refusedListen = createTauriPlatform(t.api, start)
+    refusedListen.on('quit-requested', vi.fn())
+    await expect(refusedListen.pageReady()).rejects.toThrow('quit-requested')
+    const u = fakeTauri()
+    const refusedReady = createTauriPlatform(u.api, start)
+    const ready = refusedReady.pageReady()
+    await flush()
+    await u.answerListens()
+    await expect(ready).rejects.toThrow('no page_ready')
+  })
+
+  it('takes asked for while a retry waits make no second retry, and the message comes once', async () => {
+    vi.useFakeTimers()
+    try {
+      const t = fakeTauri()
+      t.api.invoke = vi.fn((command: string) =>
+        command === 'take_files' ? Promise.reject(new Error('lost')) : Promise.resolve(undefined),
+      ) as TauriApi['invoke']
+      const platform = createTauriPlatform(t.api, start)
+      const ready = platform.pageReady()
+      await flush()
+      await t.answerListens()
+      await ready
+      await flush()
+      platform.retakeFiles()
+      platform.retakeFiles()
+      await flush()
+      await vi.advanceTimersByTimeAsync(60000)
+      await flush()
+      const takes = (t.api.invoke as any).mock.calls.filter((c: unknown[]) => c[0] === 'take_files').length
+      const messages = (t.api.invoke as any).mock.calls.filter((c: unknown[]) => c[0] === 'show_message_box').length
+      // the first take and the two asked for fail, and at most one retry waits at a time
+      expect(takes).toBeLessThanOrEqual(5)
+      expect(messages).toBe(1)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('a take that fails is tried again on its own; constant failure stops after three tries and tells the window', async () => {
