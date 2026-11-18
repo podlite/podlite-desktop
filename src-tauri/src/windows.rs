@@ -271,7 +271,8 @@ impl Shell {
     // when the app quits, the session was already written with it.
     fn destroyed(self: &Arc<Self>, app: &AppHandle, label: &str) {
         self.closes.lock().unwrap().gone(label);
-        let outcome = self.barrier.lock().unwrap().gone(label);
+        let outcome =
+            if cfg!(feature = "red-barrier") { Outcome::Pending } else { self.barrier.lock().unwrap().gone(label) };
         self.apply(app, outcome);
         if *self.exit.lock().unwrap() != Exit::Running {
             return;
@@ -289,7 +290,7 @@ impl Shell {
     pub fn exit_requested(self: &Arc<Self>, app: &AppHandle, api: &tauri::ExitRequestApi) {
         let allowed = *self.exit.lock().unwrap() == Exit::Allowed;
         log(format!("exit requested: {}", if allowed { "let" } else { "held" }));
-        if allowed {
+        if allowed || cfg!(feature = "red-quit-nowait") {
             return;
         }
         api.prevent_exit();
@@ -316,6 +317,11 @@ impl Shell {
 
     // the answer of a window to the quit question
     pub fn quit_answer(self: &Arc<Self>, app: &AppHandle, label: &str, attempt: u64, ready: bool, reason: &str) {
+        if cfg!(feature = "red-barrier") && ready {
+            if let Some(window) = app.get_webview_window(label) {
+                let _ = window.destroy();
+            }
+        }
         let outcome = self.barrier.lock().unwrap().answer(attempt, label, ready, reason, self.now());
         self.apply(app, outcome);
     }
@@ -427,6 +433,9 @@ impl Shell {
     // A window is asked to close (its button, Close Window): held while a quit runs; otherwise held and the window
     // asked about its unsaved text, once; its yes lets the next close through (exit.rs, Closes).
     fn close_requested(&self, app: &AppHandle, label: &str, api: &tauri::CloseRequestApi) {
+        if cfg!(feature = "red-close") {
+            return;
+        }
         let quitting = self.barrier.lock().unwrap().holds_closes();
         let on = self.closes.lock().unwrap().requested(label, quitting);
         match on {

@@ -42,3 +42,8 @@ red-exit = []
 slow-writer = []
 # control build for the session: changes are not handed to the background writer (only the last version at quit is written)
 red-background = []
+# control builds for the close and quit protocol: a window closes without a question; the app quits without
+# asking the windows; a window that said yes to a quit closes at once, before the others answered
+red-close = []
+red-quit-nowait = []
+red-barrier = []
