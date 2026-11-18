@@ -320,3 +320,149 @@ describe('the window document: saving and taking files', () => {
     }
   })
 })
+
+describe('the window: closing and quitting with unsaved text', () => {
+  const offer = (content: string, filePath: string, offerId: number) => ({
+    content,
+    filePath,
+    fileType: 'podlite',
+    offerId,
+  })
+  const saved = { status: 'saved' as const, filePath: '/n/a.podlite', generation: 1, version: 1 }
+  // a window holding a document with unsaved text, answering the question with the given buttons in turn
+  const unsavedWindow = async (answers: number[], overrides: Partial<Platform> = {}) => {
+    const showMessageBox = vi.fn(() => Promise.resolve({ response: answers.shift()! }))
+    const w = await mountWindow({ showMessageBox, ...overrides })
+    await w.send('file', offer('text', '/n/a.podlite', 1))
+    await settle()
+    await w.type(' unsaved')
+    return w
+  }
+  const answers = (call: any) => call.mock.calls.map((c: any[]) => c.slice(1))
+  const frozen = () => document.body.hasAttribute('inert')
+
+  it('a window with nothing unsaved closes without a question', async () => {
+    const w = await mountWindow()
+    try {
+      await w.send('file', offer('text', '/n/a.podlite', 1))
+      await settle()
+      await w.send('close-requested', { request: 1 })
+      await settle()
+      expect(w.platform.showMessageBox).not.toHaveBeenCalled()
+      expect(answers(w.platform.closeReady)).toEqual([[true]])
+    } finally {
+      w.unmount()
+    }
+  })
+
+  it.each([
+    ['Save that saves', 0, { status: 'saved' }, true],
+    ['Save cancelled', 0, { status: 'canceled' }, false],
+    ['Save that fails', 0, { status: 'failed', message: 'disk full' }, false],
+    ['Save of a stale document', 0, { status: 'stale' }, false],
+    ['Discard', 1, null, true],
+    ['Cancel', 2, null, false],
+  ])('closing: %s', async (_name, button, result, ok) => {
+    const saveFile = vi.fn(() => Promise.resolve(result?.status === 'saved' ? saved : result)) as any
+    const w = await unsavedWindow([button], { saveFile })
+    try {
+      await w.send('close-requested', { request: 7 })
+      await settle()
+      expect(w.platform.closeReady).toHaveBeenCalledWith(7, ok)
+      // a window that stays goes back to work; one that closes stays frozen until it is gone
+      expect(frozen()).toBe(ok)
+    } finally {
+      w.unmount()
+      document.body.removeAttribute('inert')
+    }
+  })
+
+  it('a save that leaves newer text unsaved does not let the window close', async () => {
+    // text changes while the save runs (a change from outside the keyboard, which the freeze does not stop); the
+    // editor reports it a frame later, before the save answers
+    const saveFile = vi.fn(async () => {
+      const view = EditorView.findFromDOM(document.querySelector('.cm-editor') as HTMLElement)!
+      view.dispatch({ changes: { from: view.state.doc.length, insert: ' newer' }, userEvent: 'input.type' })
+      await new Promise(resolve => requestAnimationFrame(() => resolve(undefined)))
+      return saved
+    }) as any
+    const w = await unsavedWindow([0], { saveFile })
+    try {
+      await w.send('close-requested', { request: 1 })
+      await settle()
+      expect(w.platform.closeReady).toHaveBeenCalledWith(1, false)
+    } finally {
+      w.unmount()
+      document.body.removeAttribute('inert')
+    }
+  })
+
+  it('after Cancel the next close asks again; while it decides the window takes no document and no save command', async () => {
+    let release: (answer: { response: number }) => void = () => {}
+    const showMessageBox = vi
+      .fn()
+      .mockImplementationOnce(() => Promise.resolve({ response: 2 }))
+      .mockImplementationOnce(() => new Promise(resolve => (release = resolve)))
+    const documentDeclined = vi.fn()
+    const saveFile = vi.fn(() => Promise.resolve(saved)) as any
+    const w = await unsavedWindow([], { showMessageBox, documentDeclined, saveFile })
+    try {
+      await w.send('close-requested', { request: 1 })
+      await settle()
+      await w.send('close-requested', { request: 2 })
+      await settle()
+      expect(showMessageBox).toHaveBeenCalledTimes(2)
+      expect(frozen()).toBe(true)
+      await w.send('file', offer('other', '/n/b.podlite', 5))
+      await w.send('menu-file-save', {})
+      await settle()
+      expect(documentDeclined).toHaveBeenCalledWith(5)
+      expect(showMessageBox).toHaveBeenCalledTimes(2)
+      expect(saveFile).not.toHaveBeenCalled()
+      release({ response: 1 })
+      await settle()
+      expect(answers(w.platform.closeReady)).toEqual([[false], [true]])
+    } finally {
+      w.unmount()
+      document.body.removeAttribute('inert')
+    }
+  })
+
+  it('a quit that stops while the window decides leaves the window at work whatever it answers', async () => {
+    let release: (answer: { response: number }) => void = () => {}
+    const showMessageBox = vi.fn(() => new Promise(resolve => (release = resolve)))
+    const w = await unsavedWindow([], { showMessageBox } as any)
+    try {
+      await w.send('quit-requested', { attempt: 1 })
+      await settle()
+      await w.send('quit-blocked', { attempt: 1 })
+      release({ response: 1 })
+      await settle()
+      expect(answers(w.platform.quitReady)).toEqual([[true, undefined]])
+      expect(frozen()).toBe(false)
+    } finally {
+      w.unmount()
+      document.body.removeAttribute('inert')
+    }
+  })
+
+  it('the quit question is answered for its attempt; a window that said yes waits frozen until the quit stops', async () => {
+    const w = await unsavedWindow([1, 2])
+    try {
+      await w.send('quit-requested', { attempt: 3 })
+      await settle()
+      expect(answers(w.platform.quitReady)).toEqual([[true, undefined]])
+      expect(frozen()).toBe(true)
+      await w.send('quit-blocked', { attempt: 3 })
+      expect(frozen()).toBe(false)
+      await w.send('quit-requested', { attempt: 4 })
+      await settle()
+      expect(answers(w.platform.quitReady)[1]).toEqual([false, 'not saved'])
+      expect(frozen()).toBe(false)
+      expect(w.editorText()).toBe('text unsaved')
+    } finally {
+      w.unmount()
+      document.body.removeAttribute('inert')
+    }
+  })
+})

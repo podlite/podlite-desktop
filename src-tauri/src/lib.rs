@@ -2,6 +2,8 @@
 // items and the two preview switches, and the folders watched for the preview. Saving, dialogs, more windows and
 // export come later.
 mod doc;
+mod exit;
+mod quit_hook;
 mod registry;
 mod save;
 mod session;
@@ -191,6 +193,9 @@ pub(crate) fn file_name(path: &Path) -> String {
 
 // a message as a sheet of the window; without a parent macOS shows a system alert that outlives the app
 pub(crate) fn tell_error(window: &WebviewWindow, message: String, detail: String) {
+    let shell = Arc::clone(&window.app_handle().state::<Arc<windows::Shell>>());
+    let label = window.label().to_string();
+    shell.dialog(&label, true);
     window
         .app_handle()
         .dialog()
@@ -198,7 +203,16 @@ pub(crate) fn tell_error(window: &WebviewWindow, message: String, detail: String
         .title(message)
         .kind(MessageDialogKind::Error)
         .parent(window)
-        .show(|_| {});
+        .show(move |_| shell.dialog(&label, false));
+}
+
+// a dialog of the shell in a window, counted for the quit protocol while it is open (a person may take their time)
+fn in_dialog<T>(window: &WebviewWindow, show: impl FnOnce() -> T) -> T {
+    let shell = window.app_handle().state::<Arc<windows::Shell>>();
+    shell.dialog(window.label(), true);
+    let result = show();
+    shell.dialog(window.label(), false);
+    result
 }
 
 #[tauri::command]
@@ -296,7 +310,7 @@ async fn save_file(
         if let Some(name) = Path::new(&file_path).file_name().and_then(|n| n.to_str()) {
             dialog = dialog.set_file_name(name);
         }
-        match dialog.blocking_save_file().and_then(|p| p.into_path().ok()) {
+        match in_dialog(&window, || dialog.blocking_save_file()).and_then(|p| p.into_path().ok()) {
             Some(path) => path,
             None => return Ok(SaveResult::Canceled),
         }
@@ -385,8 +399,33 @@ async fn show_message_box(window: WebviewWindow, options: MessageBoxOptions) -> 
         2 => dialog.buttons(MessageDialogButtons::OkCancelCustom(label(0), label(1))),
         _ => dialog.buttons(MessageDialogButtons::YesNoCancelCustom(label(0), label(1), label(2))),
     };
-    let result = dialog.blocking_show_with_result();
+    let result = in_dialog(&window, || dialog.blocking_show_with_result());
     serde_json::json!({ "response": pressed(&buttons, &order, &result, options.cancel_id) })
+}
+
+// the window's answer to the quit question for one attempt: ready, or not with the reason
+#[tauri::command]
+fn quit_ready(
+    app: AppHandle,
+    window: WebviewWindow,
+    shell: tauri::State<Arc<windows::Shell>>,
+    attempt: u64,
+    ok: bool,
+    reason: Option<String>,
+) {
+    shell.quit_answer(&app, window.label(), attempt, ok, reason.as_deref().unwrap_or(""));
+}
+
+// the window's answer about closing: yes lets it close
+#[tauri::command]
+fn close_ready(
+    app: AppHandle,
+    window: WebviewWindow,
+    shell: tauri::State<Arc<windows::Shell>>,
+    request: u64,
+    ok: bool,
+) {
+    shell.close_answer(&app, window.label(), request, ok);
 }
 
 #[derive(Deserialize, Debug, Default)]
@@ -406,7 +445,7 @@ async fn show_save_dialog(window: WebviewWindow, options: SaveDialogOptions) -> 
     {
         dialog = dialog.set_file_name(name);
     }
-    match dialog.blocking_save_file().and_then(|p| p.into_path().ok()) {
+    match in_dialog(&window, || dialog.blocking_save_file()).and_then(|p| p.into_path().ok()) {
         Some(path) => serde_json::json!({ "canceled": false, "filePath": path.to_string_lossy() }),
         None => serde_json::json!({ "canceled": true }),
     }
@@ -555,6 +594,8 @@ fn build_menu(app: &AppHandle, open_in_preview: bool) -> tauri::Result<Menu<taur
             &PredefinedMenuItem::separator(app)?,
             &MenuItem::with_id(app, "menu-file-save", "Save", true, Some("CmdOrCtrl+S"))?,
             &MenuItem::with_id(app, "menu-file-save-as", "Save As…", true, Some("CmdOrCtrl+Shift+S"))?,
+            &PredefinedMenuItem::separator(app)?,
+            &MenuItem::with_id(app, CLOSE_WINDOW, "Close Window", true, Some("CmdOrCtrl+W"))?,
         ],
     )?;
     Menu::with_items(app, &[&app_menu, &file, &edit, &view])
@@ -562,6 +603,7 @@ fn build_menu(app: &AppHandle, open_in_preview: bool) -> tauri::Result<Menu<taur
 
 const OPEN_IN_PREVIEW: &str = "view-open-in-preview";
 const APP_QUIT: &str = "app-quit";
+const CLOSE_WINDOW: &str = "file-close-window";
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -582,9 +624,15 @@ pub fn run() {
             if id == OPEN_IN_PREVIEW {
                 return shell.set_open_in_preview(!shell.open_in_preview());
             }
-            if let Some(label) = shell.menu_target() {
-                let _ = app.emit_to(label.as_str(), id, serde_json::json!({}));
+            let Some(label) = shell.menu_target() else { return };
+            // Close Window asks the window to close, which goes where its close button goes (the unsaved question)
+            if id == CLOSE_WINDOW {
+                if let Some(window) = app.get_webview_window(&label) {
+                    let _ = window.close();
+                }
+                return;
             }
+            let _ = app.emit_to(label.as_str(), id, serde_json::json!({}));
         })
         .setup(|app| {
             let session = windows::import(app.handle());
@@ -594,6 +642,7 @@ pub fn run() {
             let args: Vec<String> = std::env::args().collect();
             let cwd = std::env::current_dir().unwrap_or_default();
             windows::restore(app.handle(), &session, launch_path(&args, &cwd))?;
+            quit_hook::install(app.handle());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -612,7 +661,9 @@ pub fn run() {
             session_state,
             save_file,
             show_message_box,
-            show_save_dialog
+            show_save_dialog,
+            quit_ready,
+            close_ready
         ])
         .build(tauri::generate_context!())
         .expect("error while building the Podlite shell")

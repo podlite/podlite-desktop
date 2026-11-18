@@ -450,15 +450,85 @@ const App = () => {
   }
   const session = sessionRef.current
 
+  // While the window decides about closing or quitting (the question and the save) it is frozen: no typing, no other
+  // document, no menu command, so the text saved is the text asked about
+  const frozenRef = React.useRef(false)
+  const freeze = (on: boolean) => {
+    frozenRef.current = on
+    document.body.toggleAttribute('inert', on)
+  }
+  // Unsaved text, asked about before the window closes or the app quits: Save lets it go only when this very text was
+  // saved; Cancel, a cancelled or failed save keep it
+  const decideUnsaved = async (): Promise<boolean> => {
+    if (!isTextChangedRef.current) return true
+    const { response } = await getPlatform().showMessageBox({
+      type: 'warning',
+      buttons: ['Save', 'Discard', 'Cancel'],
+      defaultId: 0,
+      cancelId: 2,
+      message: 'The current file has unsaved changes.',
+      detail: 'Do you want to save it before closing?',
+    })
+    if (response === 2) return false
+    if (response === 1) return true
+    snapshots.drop()
+    try {
+      const saved = await session.save(false)
+      return saved.status === 'saved' && !isTextChangedRef.current
+    } finally {
+      snapshots.resend(currentSnapshot(), session.generation())
+    }
+  }
+  const decide = async (): Promise<boolean> => {
+    freeze(true)
+    let ok = false
+    try {
+      ok = await decideUnsaved()
+    } catch (error) {
+      console.error('Error deciding about unsaved text:', error)
+    }
+    if (!ok) freeze(false)
+    return ok
+  }
+
+  // The shell asks before the window closes, and asks each window in turn before the app quits. A window that said
+  // yes to a quit stays frozen until the quit goes or stops; one busy deciding something else says no.
+  useEffect(() => {
+    const onClose = async (_, { request }) => {
+      if (frozenRef.current) return getPlatform().closeReady(request, false)
+      getPlatform().closeReady(request, await decide())
+    }
+    const onCloseBlocked = () => freeze(false)
+    const onQuit = async (_, { attempt }) => {
+      if (frozenRef.current) return getPlatform().quitReady(attempt, false, 'busy')
+      const ok = await decide()
+      getPlatform().quitReady(attempt, ok, ok ? undefined : 'not saved')
+    }
+    // the quit stopped, also while the window was deciding: it goes back to work
+    const onQuitBlocked = () => freeze(false)
+    getPlatform().on('close-requested', onClose)
+    getPlatform().on('close-blocked', onCloseBlocked)
+    getPlatform().on('quit-requested', onQuit)
+    getPlatform().on('quit-blocked', onQuitBlocked)
+    return () => {
+      getPlatform().off('close-requested', onClose)
+      getPlatform().off('close-blocked', onCloseBlocked)
+      getPlatform().off('quit-requested', onQuit)
+      getPlatform().off('quit-blocked', onQuitBlocked)
+    }
+  }, [])
+
   // hot keys
   useEffect(() => {
     // an untitled document is saved too: the shell asks where. Whatever the save ends with, the editor state goes to
     // the shell anew, for the generation it ended with
     const saveFileAction = () => {
+      if (frozenRef.current) return
       snapshots.drop()
       session.save(false).finally(() => snapshots.resend(currentSnapshot(), session.generation()))
     }
     const saveFileAsAction = () => {
+      if (frozenRef.current) return
       snapshots.drop()
       session.save(true).finally(() => snapshots.resend(currentSnapshot(), session.generation()))
     }
@@ -544,6 +614,8 @@ const App = () => {
     ) => {
       // an offer the window does not take is given back, so the file is free for another window
       const decline = () => offerId !== undefined && getPlatform().documentDeclined(offerId)
+      // a window deciding about closing or quitting takes no other document
+      if (frozenRef.current) return decline()
       try {
         if (newFilePath && newFilePath === filePathRef.current) return decline()
         if (isTextChangedRef.current) {
