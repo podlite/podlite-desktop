@@ -564,6 +564,19 @@ describe('the window: offers kept by the shell, and the start (plan D-82)', () =
     }
   })
 
+  it('the page stays frozen when it cannot tell the shell it listens', async () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const w = await mountWindow({ pageReady: vi.fn(() => Promise.reject(new Error('refused'))) })
+    try {
+      await settle()
+      expect(document.body.hasAttribute('inert')).toBe(true)
+    } finally {
+      w.unmount()
+      error.mockRestore()
+      document.body.removeAttribute('inert')
+    }
+  })
+
   it('the page stays frozen until the shell knows it listens; a stopped quit does not thaw it', async () => {
     let ready: () => void = () => {}
     const documentOpened = vi.fn(() => Promise.resolve({ generation: 1, version: 0 }))
