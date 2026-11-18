@@ -37,6 +37,7 @@ import { EditorSnapshot, makeSnapshotSender } from '../session-snapshot'
 import { windowTitle } from '../title'
 import { listenForShortcuts } from '../menu-keys'
 import { EditorView } from '@codemirror/view'
+import { StateEffect } from '@codemirror/state'
 import { DiskChange } from '../../platform/types'
 import { ImageResolver, makeImageResolver } from '../utils/image-src'
 import { getPaths, getPlatform } from '../platform'
@@ -520,6 +521,18 @@ const App = () => {
     }
   }, [])
 
+  // A control build of the acceptance kit turns spell checking on in the editor's field, to show that the engine
+  // underlines once the field lets it; it also writes what the field says into the page, where the kit
+  // reads it. The app keeps the editor's own setting (off), as 0.9.0 did.
+  const spellingOn = import.meta.env.VITE_PODLITE_SPELLING
+    ? (view: EditorView) => {
+        view.dispatch({ effects: StateEffect.appendConfig.of(EditorView.contentAttributes.of({ spellcheck: 'true' })) })
+        const told = document.body.appendChild(document.createElement('div'))
+        told.style.cssText = 'position:fixed;right:4px;bottom:4px;font-size:10px;opacity:.6'
+        told.textContent = `spellcheck=${view.contentDOM.getAttribute('spellcheck')}`
+      }
+    : undefined
+
   // The menu's shortcuts, caught by the window itself on the systems where the menu does not get them (the shell says
   // which); and Edit → Delete, which deletes the selection of the editor
   useEffect(() => {
@@ -747,6 +760,7 @@ const App = () => {
   return (
     <Editor2
       ref={editorComponentRef}
+      onCreateEditor={spellingOn}
       language={fileType}
       onChange={(content: string) => {
         const own = appliedRef.current
