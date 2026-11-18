@@ -53,14 +53,44 @@ pub fn request_of(args: &[String], cwd: &Path) -> Request {
 #[derive(Debug, Default)]
 pub struct Receiver {
     ready: bool,
+    // the app quits: what comes is dropped, and the drop counted, until the quit is undone
+    closed: bool,
     pending: Vec<Request>,
 }
 
+#[derive(Debug, PartialEq)]
+pub enum Pushed {
+    // carry it out now: wake the main thread
+    Now,
+    // it waits: for the start, or for a quit attempt to end
+    Later,
+    // the app quits
+    Dropped,
+}
+
 impl Receiver {
-    // a request comes in; true when the main thread is to be woken to carry it out now
-    pub fn push(&mut self, request: Request) -> bool {
+    // a request comes in
+    pub fn push(&mut self, request: Request) -> Pushed {
+        if self.closed {
+            return Pushed::Dropped;
+        }
         self.pending.push(request);
-        self.ready
+        if self.ready {
+            Pushed::Now
+        } else {
+            Pushed::Later
+        }
+    }
+
+    // The quit goes: in one step what waits is dropped and counted, and what comes after is dropped too.
+    pub fn close_for_quit(&mut self) -> usize {
+        self.closed = true;
+        std::mem::take(&mut self.pending).len()
+    }
+
+    // the quit was undone after it went (an update that failed): requests are taken again
+    pub fn reopen(&mut self) {
+        self.closed = false;
     }
 
     // The start takes what came before it, once, and from then on requests are carried out as they come.
@@ -77,7 +107,7 @@ impl Receiver {
         std::mem::take(&mut self.pending)
     }
 
-    // what waits to be carried out (a quit that goes drops it, and says how much)
+    #[cfg(test)]
     pub fn waiting(&self) -> usize {
         self.pending.len()
     }
@@ -118,11 +148,11 @@ mod tests {
         let mut r = Receiver::default();
         let a = Request::Paths(vec![PathBuf::from("/a.podlite")]);
         let b = Request::Paths(vec![PathBuf::from("/b.md")]);
-        assert!(!r.push(a.clone()), "before the start nobody is woken");
+        assert_eq!(r.push(a.clone()), Pushed::Later, "before the start nobody is woken");
         assert_eq!(r.drain(false), Vec::<Request>::new(), "and nothing is carried out");
         assert_eq!(r.take_startup(), [a]);
         assert_eq!(r.take_startup(), Vec::<Request>::new(), "once");
-        assert!(r.push(b.clone()), "after the start the main thread is woken");
+        assert_eq!(r.push(b.clone()), Pushed::Now, "after the start the main thread is woken");
         assert_eq!(r.drain(false), [b]);
     }
 
@@ -136,5 +166,18 @@ mod tests {
         assert_eq!(r.waiting(), 1);
         assert_eq!(r.drain(false), [a], "the quit stopped: once");
         assert_eq!(r.drain(false), Vec::<Request>::new());
+    }
+
+    #[test]
+    fn once_the_quit_goes_what_waits_and_what_comes_is_dropped_and_counted() {
+        let mut r = Receiver::default();
+        r.take_startup();
+        r.push(Request::Activate);
+        r.push(Request::Paths(vec![PathBuf::from("/a.podlite")]));
+        assert_eq!(r.close_for_quit(), 2);
+        assert_eq!(r.push(Request::Activate), Pushed::Dropped);
+        assert_eq!(r.drain(false), Vec::<Request>::new());
+        r.reopen();
+        assert_eq!(r.push(Request::Activate), Pushed::Now, "the quit undone: requests are taken again");
     }
 }

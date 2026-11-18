@@ -677,9 +677,11 @@ pub fn run() {
     #[cfg(not(feature = "store"))]
     let builder = builder.plugin(tauri_plugin_single_instance::init(|app, args, cwd| {
         let request = system_open::request_of(&args, Path::new(&cwd));
-        let now = app.state::<std::sync::Mutex<system_open::Receiver>>().lock().unwrap().push(request);
-        if now {
-            windows::wake_requests(app);
+        let pushed = app.state::<std::sync::Mutex<system_open::Receiver>>().lock().unwrap().push(request);
+        match pushed {
+            system_open::Pushed::Now => windows::wake_requests(app),
+            system_open::Pushed::Dropped => windows::log("a second launch dropped: the app quits"),
+            system_open::Pushed::Later => {}
         }
     }));
     builder
