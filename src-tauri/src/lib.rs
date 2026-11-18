@@ -100,6 +100,8 @@ pub(crate) fn build_window(app: &AppHandle, label: &str) -> tauri::Result<Webvie
     let dev_url = if tauri::is_dev() { app.config().build.dev_url.clone() } else { None };
     let builder =
         WebviewWindowBuilder::new(app, label, WebviewUrl::default()).title("podlite").inner_size(1100.0, 800.0);
+    // probe build for D-83: the page gets the HTML drop itself, the native drop handler is off
+    let builder = if cfg!(feature = "html-drop") { builder.disable_drag_drop_handler() } else { builder };
     let handle = app.clone();
     let builder = if cfg!(feature = "red-nav") {
         builder

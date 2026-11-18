@@ -58,3 +58,5 @@ red-keys-double = []
 store = []
 # control build for D-82: the start makes its empty window before the files that came, and sends them to new windows
 red-extra-window = []
+# probe build for D-83: the native drop handler off, the page gets HTML drag and drop
+html-drop = []
