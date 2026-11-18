@@ -35,6 +35,8 @@ import { editorLinkToOpen, interceptPreviewLinks } from '../links'
 import { DocumentSession, makeDocumentSession } from '../document-session'
 import { EditorSnapshot, makeSnapshotSender } from '../session-snapshot'
 import { windowTitle } from '../title'
+import { listenForShortcuts } from '../menu-keys'
+import { EditorView } from '@codemirror/view'
 import { DiskChange } from '../../platform/types'
 import { ImageResolver, makeImageResolver } from '../utils/image-src'
 import { getPaths, getPlatform } from '../platform'
@@ -515,6 +517,30 @@ const App = () => {
       getPlatform().off('close-blocked', onCloseBlocked)
       getPlatform().off('quit-requested', onQuit)
       getPlatform().off('quit-blocked', onQuitBlocked)
+    }
+  }, [])
+
+  // The menu's shortcuts, caught by the window itself on the systems where the menu does not get them (the shell says
+  // which); and Edit → Delete, which deletes the selection of the editor
+  useEffect(() => {
+    let stop = () => {}
+    let gone = false
+    getPlatform()
+      .keyCommands()
+      .then(({ on, commands }) => {
+        if (on && !gone) stop = listenForShortcuts(window, getPlatform(), commands, () => frozenRef.current)
+      })
+    const deleteSelection = () => {
+      if (frozenRef.current) return
+      const element = document.querySelector('.cm-editor')
+      const view = element && EditorView.findFromDOM(element as HTMLElement)
+      if (view && !view.state.selection.main.empty) view.dispatch(view.state.replaceSelection(''))
+    }
+    getPlatform().on('edit-delete', deleteSelection)
+    return () => {
+      gone = true
+      stop()
+      getPlatform().off('edit-delete', deleteSelection)
     }
   }, [])
 

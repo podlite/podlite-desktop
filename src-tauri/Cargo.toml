@@ -30,6 +30,9 @@ objc2 = "=0.6.5"
 tempfile = "=3.27.0"
 
 [features]
+# Open DevTools in the Help menu, and the call behind it: on in the direct-distribution release, off in the store build
+# (macOS private API)
+devtools = ["tauri/devtools"]
 # control builds for the closed kit: the window built without its navigation guard, or without its new-window guard
 red-nav = []
 red-new-window = []

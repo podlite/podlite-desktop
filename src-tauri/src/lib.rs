@@ -3,6 +3,7 @@
 // export come later.
 mod doc;
 mod exit;
+mod menu_spec;
 mod quit_hook;
 mod registry;
 mod save;
@@ -11,11 +12,12 @@ mod watch;
 mod windows;
 
 use base64::Engine;
+use menu_spec::{Item, Native, Run};
 use serde::Deserialize;
 use serde::Serialize;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu};
+use tauri::menu::{AboutMetadata, CheckMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu, HELP_SUBMENU_ID};
 use tauri::webview::NewWindowResponse;
 use tauri::{AppHandle, Emitter, Manager, Url, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind, MessageDialogResult};
@@ -457,23 +459,100 @@ async fn show_save_dialog(window: WebviewWindow, options: SaveDialogOptions) -> 
     }
 }
 
-// File → Open: the window the command is for is fixed before the dialog; the chosen file goes where the registry
+// File → Open: the window the command came from is fixed before the dialog; the chosen file goes where the registry
 // says (the window that has it, this window if empty, else a new one); a folder or a cancel changes nothing
-fn open_with_dialog(app: &AppHandle) {
+fn open_with_dialog(app: &AppHandle, from: Option<String>) {
     let app = app.clone();
-    let from = app.state::<Arc<windows::Shell>>().menu_target();
     tauri::async_runtime::spawn_blocking(move || {
         let parent = from.as_deref().and_then(|l| app.get_webview_window(l));
         let mut dialog = app.dialog().file();
         if let Some(window) = &parent {
             dialog = dialog.set_parent(window);
         }
-        let Some(path) = dialog.blocking_pick_file().and_then(|p| p.into_path().ok()) else { return };
+        let picked = match &parent {
+            Some(window) => in_dialog(window, || dialog.blocking_pick_file()),
+            None => dialog.blocking_pick_file(),
+        };
+        let Some(path) = picked.and_then(|p| p.into_path().ok()) else { return };
         if path.is_dir() {
             return;
         }
         windows::open_file(&app, from.as_deref(), &path);
     });
+}
+
+// A command of the menu table, from the menu or from a window's keys. source is the window the keys were
+// pressed in; a menu click has none and the command goes to the menu's target (the focused window, else the last).
+pub(crate) fn run_command(app: &AppHandle, id: &str, source: Option<String>) {
+    let shell = app.state::<Arc<windows::Shell>>();
+    let Some(Item::Command { run, .. }) = menu_spec::find(menu_spec::this_os(), cfg!(feature = "devtools"), id) else {
+        return;
+    };
+    let target = || source.clone().or_else(|| shell.menu_target());
+    match (id, run) {
+        (_, Run::Native(_)) => {}
+        (menu_spec::OPEN_IN_PREVIEW, _) => shell.set_open_in_preview(!shell.open_in_preview()),
+        (menu_spec::OPEN, _) => open_with_dialog(app, target()),
+        (menu_spec::QUIT, _) => app.exit(0),
+        (menu_spec::NEW, _) => {
+            // no window comes while a quit runs: it would stop the quit
+            if shell.quit_running() {
+                return windows::log("new window refused: a quit runs");
+            }
+            if let Err(e) = windows::open_window(app, None, None) {
+                windows::log(format!("no new window: {e}"));
+            }
+        }
+        // Close Window asks the window to close, which goes where its close button goes (the unsaved question)
+        (menu_spec::CLOSE_WINDOW, _) => {
+            if let Some(window) = target().and_then(|l| app.get_webview_window(&l)) {
+                let _ = window.close();
+            }
+        }
+        (menu_spec::DEVTOOLS, _) =>
+        {
+            #[cfg(feature = "devtools")]
+            if let Some(window) = target().and_then(|l| app.get_webview_window(&l)) {
+                window.open_devtools();
+            }
+        }
+        (_, Run::Event) => {
+            if let Some(label) = target() {
+                let _ = app.emit_to(label.as_str(), id, serde_json::json!({}));
+            }
+        }
+        _ => {
+            if let Some(url) = menu_spec::link_of(id) {
+                if let Err(e) = open_outside(app, url) {
+                    eprintln!("podlite: {e}");
+                }
+            }
+        }
+    }
+}
+
+// a shortcut caught by the window itself where the menu does not get it (Windows): the window it was pressed in is
+// known from Tauri; a window with a dialog of its own open takes no command until the dialog closes
+#[tauri::command]
+fn menu_command(app: AppHandle, window: WebviewWindow, shell: tauri::State<Arc<windows::Shell>>, id: String) {
+    if shell.has_dialog(window.label()) {
+        return;
+    }
+    let keyed = menu_spec::key_commands(menu_spec::this_os(), cfg!(feature = "devtools"));
+    if keyed.iter().any(|(k, _)| *k == id) {
+        run_command(&app, &id, Some(window.label().to_string()));
+    }
+}
+
+// what the window's key handler takes: the commands with a shortcut, and whether it runs on this system
+#[tauri::command]
+fn key_commands() -> serde_json::Value {
+    let os = menu_spec::this_os();
+    let commands: Vec<serde_json::Value> = menu_spec::key_commands(os, cfg!(feature = "devtools"))
+        .into_iter()
+        .map(|(id, keys)| serde_json::json!({ "id": id, "shift": keys.shift, "key": keys.key.to_string() }))
+        .collect();
+    serde_json::json!({ "on": menu_spec::key_handler_on(os), "commands": commands })
 }
 
 // the media type of a picture or a video by its extension; anything else goes as plain bytes
@@ -549,67 +628,58 @@ fn watch_includes(
     shell.watch(window.label()).ok_or("no such window")?.watch(generation, roots)
 }
 
-fn build_menu(app: &AppHandle, open_in_preview: bool) -> tauri::Result<Menu<tauri::Wry>> {
-    // Quit goes through the shell: the system's own Quit item ends the app without an exit request, so the last
-    // session would not be written (measured in the macOS VM)
-    let app_menu = Submenu::with_items(
-        app,
-        "podlite",
-        true,
-        &[&MenuItem::with_id(app, APP_QUIT, "Quit podlite", true, Some("CmdOrCtrl+Q"))?],
-    )?;
-    // without these items the macOS web view gets no Cmd+C and Cmd+V
-    let edit = Submenu::with_items(
-        app,
-        "Edit",
-        true,
-        &[
-            &PredefinedMenuItem::undo(app, None)?,
-            &PredefinedMenuItem::redo(app, None)?,
-            &PredefinedMenuItem::separator(app)?,
-            &PredefinedMenuItem::cut(app, None)?,
-            &PredefinedMenuItem::copy(app, None)?,
-            &PredefinedMenuItem::paste(app, None)?,
-            &PredefinedMenuItem::select_all(app, None)?,
-        ],
-    )?;
-    let view = Submenu::with_items(
-        app,
-        "View",
-        true,
-        &[
-            &MenuItem::with_id(app, "view-preview-toggle", "Toggle Preview", true, Some("CmdOrCtrl+\\"))?,
-            &MenuItem::with_id(app, "view-halfpreview-toggle", "Toggle Half Preview", true, Some("CmdOrCtrl+."))?,
-            &PredefinedMenuItem::separator(app)?,
-            &CheckMenuItem::with_id(
-                app,
-                OPEN_IN_PREVIEW,
-                "Open Files in Preview",
-                true,
-                open_in_preview,
-                None::<&str>,
-            )?,
-        ],
-    )?;
-    let file = Submenu::with_items(
-        app,
-        "File",
-        true,
-        &[
-            &MenuItem::with_id(app, "file-open", "Open…", true, Some("CmdOrCtrl+O"))?,
-            &PredefinedMenuItem::separator(app)?,
-            &MenuItem::with_id(app, "menu-file-save", "Save", true, Some("CmdOrCtrl+S"))?,
-            &MenuItem::with_id(app, "menu-file-save-as", "Save As…", true, Some("CmdOrCtrl+Shift+S"))?,
-            &PredefinedMenuItem::separator(app)?,
-            &MenuItem::with_id(app, CLOSE_WINDOW, "Close Window", true, Some("CmdOrCtrl+W"))?,
-        ],
-    )?;
-    Menu::with_items(app, &[&app_menu, &file, &edit, &view])
+fn about_metadata(app: &AppHandle) -> AboutMetadata<'static> {
+    let info = app.package_info();
+    AboutMetadata {
+        name: Some(info.name.clone()),
+        version: Some(info.version.to_string()),
+        copyright: app.config().bundle.copyright.clone(),
+        website: Some(menu_spec::HOME_PAGE.to_string()),
+        website_label: Some("podlite-desktop".to_string()),
+        icon: app.default_window_icon().map(|i| i.clone().to_owned()),
+        ..Default::default()
+    }
 }
 
-const OPEN_IN_PREVIEW: &str = "view-open-in-preview";
-const APP_QUIT: &str = "app-quit";
-const CLOSE_WINDOW: &str = "file-close-window";
+fn native_item(app: &AppHandle, which: Native, label: &str) -> tauri::Result<PredefinedMenuItem<tauri::Wry>> {
+    match which {
+        Native::About => PredefinedMenuItem::about(app, Some(label), Some(about_metadata(app))),
+        Native::HideOthers => PredefinedMenuItem::hide_others(app, Some(label)),
+        Native::ShowAll => PredefinedMenuItem::show_all(app, Some(label)),
+        Native::Undo => PredefinedMenuItem::undo(app, Some(label)),
+        Native::Redo => PredefinedMenuItem::redo(app, Some(label)),
+        Native::Cut => PredefinedMenuItem::cut(app, Some(label)),
+        Native::Copy => PredefinedMenuItem::copy(app, Some(label)),
+        Native::Paste => PredefinedMenuItem::paste(app, Some(label)),
+        Native::SelectAll => PredefinedMenuItem::select_all(app, Some(label)),
+    }
+}
+
+// the menu of this system from the table (menu_spec.rs); without the Edit items the macOS web view gets no Cmd+C and
+// Cmd+V; the Help menu carries macOS's role of help, which adds its search field
+fn build_menu(app: &AppHandle, open_in_preview: bool) -> tauri::Result<Menu<tauri::Wry>> {
+    let menu = Menu::new(app)?;
+    for spec in menu_spec::menus(menu_spec::this_os(), cfg!(feature = "devtools")) {
+        let id = if spec.help { HELP_SUBMENU_ID } else { spec.title };
+        let submenu = Submenu::with_id(app, id, spec.title, true)?;
+        for item in &spec.items {
+            match item {
+                Item::Separator => submenu.append(&PredefinedMenuItem::separator(app)?)?,
+                Item::Command { run: Run::Native(which), label, .. } => {
+                    submenu.append(&native_item(app, *which, label)?)?
+                }
+                Item::Command { id, label, run: Run::Check, .. } => {
+                    submenu.append(&CheckMenuItem::with_id(app, *id, *label, true, open_in_preview, None::<&str>)?)?
+                }
+                Item::Command { id, label, keys, .. } => {
+                    submenu.append(&MenuItem::with_id(app, *id, *label, true, keys.map(|k| k.accelerator()))?)?
+                }
+            }
+        }
+        menu.append(&submenu)?;
+    }
+    Ok(menu)
+}
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -618,28 +688,8 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         // a menu item tells the window it is for (the focused one, else the last focused) the event the interface
         // listens to under the same name
-        .on_menu_event(|app, event| {
-            let id = event.id().as_ref();
-            if id == "file-open" {
-                return open_with_dialog(app);
-            }
-            if id == APP_QUIT {
-                return app.exit(0);
-            }
-            let shell = app.state::<Arc<windows::Shell>>();
-            if id == OPEN_IN_PREVIEW {
-                return shell.set_open_in_preview(!shell.open_in_preview());
-            }
-            let Some(label) = shell.menu_target() else { return };
-            // Close Window asks the window to close, which goes where its close button goes (the unsaved question)
-            if id == CLOSE_WINDOW {
-                if let Some(window) = app.get_webview_window(&label) {
-                    let _ = window.close();
-                }
-                return;
-            }
-            let _ = app.emit_to(label.as_str(), id, serde_json::json!({}));
-        })
+        // a menu item runs its command (menu_spec.rs); window commands go to the focused window, else the last focused
+        .on_menu_event(|app, event| run_command(app, event.id().as_ref(), None))
         .setup(|app| {
             let session = windows::import(app.handle());
             let writer = session::Writer::start(windows::session_dir(app.handle()), windows::log);
@@ -669,7 +719,9 @@ pub fn run() {
             show_message_box,
             show_save_dialog,
             quit_ready,
-            close_ready
+            close_ready,
+            menu_command,
+            key_commands
         ])
         .build(tauri::generate_context!())
         .expect("error while building the Podlite shell")
@@ -679,6 +731,18 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // the window's key handler reaches the shell through these commands; a command left out of the handler list
+    // answers «unknown command» and the shortcut does nothing (live on Windows only)
+    #[test]
+    fn the_key_handler_commands_are_registered() {
+        let source = include_str!("lib.rs");
+        let list = &source[source.find("generate_handler![").unwrap()..];
+        let list = &list[..list.find("])").unwrap()];
+        for command in ["menu_command", "key_commands", "quit_ready", "close_ready"] {
+            assert!(list.contains(command), "{command} is not registered");
+        }
+    }
 
     #[test]
     fn a_picture_becomes_a_data_url_of_its_type() {

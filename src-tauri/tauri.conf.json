@@ -16,6 +16,7 @@
   },
   "bundle": {
     "active": true,
+    "copyright": "Copyright (c) 2020-2026 Alexandr Zahatski, https://podlite.org",
     "targets": [
       "app"
     ],
