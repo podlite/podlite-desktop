@@ -456,9 +456,15 @@ const App = () => {
   // While the window decides about closing or quitting (the question and the save) it is frozen: no typing, no other
   // document, no menu command, so the text saved is the text asked about
   const frozenRef = React.useRef(false)
+  // The page is frozen too from its first render until the shell knows it listens (plan D-82): a close before that
+  // would not ask it. That freeze has its own reason; the quit and close events do not lift it, page_ready does.
+  const startingRef = React.useRef(true)
+  const showFrozen = () => document.body.toggleAttribute('inert', startingRef.current || frozenRef.current)
   const freeze = (on: boolean) => {
     frozenRef.current = on
-    document.body.toggleAttribute('inert', on)
+    showFrozen()
+    // documents the frozen window passed over are taken again
+    if (!on) getPlatform().retakeFiles()
   }
   // Unsaved text, asked about before the window closes or the app quits: Save lets it go only when this very text was
   // saved; Cancel, a cancelled or failed save keep it
@@ -643,6 +649,9 @@ const App = () => {
     [],
   )
 
+  // the offers this window has taken or turned down (plan D-82)
+  const answeredRef = React.useRef(new Set<number>())
+
   // desktop section - start
   // A document offered by the shell (named at launch or chosen with Open). Unsaved text is asked about first; the
   // new file goes in only when that text is saved or given up, never on a failed or cancelled save.
@@ -653,8 +662,14 @@ const App = () => {
     ) => {
       // an offer the window does not take is given back, so the file is free for another window
       const decline = () => offerId !== undefined && getPlatform().documentDeclined(offerId)
-      // a window deciding about closing or quitting takes no other document
-      if (frozenRef.current) return decline()
+      // a frozen window (starting, or deciding about closing or quitting) passes an offer over without an answer: it
+      // stays with the shell and is taken again once the window thaws (plan D-82)
+      if (startingRef.current || frozenRef.current) return
+      // the shell gives an offer at every take until the window answers it: the window answers it once
+      if (offerId !== undefined) {
+        if (answeredRef.current.has(offerId)) return
+        answeredRef.current.add(offerId)
+      }
       try {
         if (newFilePath && newFilePath === filePathRef.current) return decline()
         if (isTextChangedRef.current) {
@@ -751,6 +766,24 @@ const App = () => {
     },
     [filePath, includeStore, includeReader, expandPaths, previewImages, includeVersion],
   )
+
+  // Last of the effects, after every subscription above was made: once they are confirmed the shell is told the page
+  // listens (plan D-82); until it answers the page stays frozen, then it thaws and takes its documents.
+  useEffect(() => {
+    startingRef.current = true
+    showFrozen()
+    let gone = false
+    getPlatform()
+      .pageReady()
+      .then(() => {
+        if (gone) return
+        startingRef.current = false
+        showFrozen()
+      })
+    return () => {
+      gone = true
+    }
+  }, [])
 
   const saveAsset: SaveAssetCallback = React.useCallback(
     (file, source) => saveAssetFile(getPaths(), getPlatform(), file, source, filePathRef.current, new Date()),

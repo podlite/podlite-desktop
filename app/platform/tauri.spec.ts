@@ -172,82 +172,89 @@ describe('the Tauri platform layer', () => {
   }
   const doc = { content: '=para x', filePath: '/n/a.podlite', fileType: 'podlite' }
 
-  it('the launch document goes to the listener subscribed when it comes, after the one that asked has gone', async () => {
+  it('no take on subscribing: the first take comes once every subscription is confirmed and the shell was told', async () => {
     const t = heldFiles()
     const platform = createTauriPlatform(t.api, start)
-    const a = vi.fn()
-    const b = vi.fn()
-    platform.on('file', a)
+    const listener = vi.fn()
+    platform.on('file', listener)
+    platform.on('quit-requested', vi.fn())
     await flush()
-    platform.off('file', a)
+    expect(t.asks).toHaveLength(0)
+    const ready = platform.pageReady()
+    await flush()
+    expect(t.api.invoke).not.toHaveBeenCalledWith('page_ready')
+    await t.answerListens()
+    await flush()
+    await t.answerListens()
+    await ready
+    expect(t.api.invoke).toHaveBeenCalledWith('page_ready')
+    expect(t.asks).toHaveLength(1)
     t.asks[0]([doc])
     await flush()
-    expect(a).not.toHaveBeenCalled()
-    platform.on('file', b)
-    await flush()
-    t.asks[1]([])
-    await flush()
-    expect(a).not.toHaveBeenCalled()
-    expect(b.mock.calls).toEqual([[{}, doc]])
+    expect(listener.mock.calls).toEqual([[{}, doc]])
   })
 
-  it('the launch document goes once to the newer of two overlapping listeners', async () => {
+  it('the shell telling that more came brings a take; takes go one at a time', async () => {
     const t = heldFiles()
     const platform = createTauriPlatform(t.api, start)
-    const a = vi.fn()
-    const b = vi.fn()
-    platform.on('file', a)
+    const listener = vi.fn()
+    platform.on('file', listener)
+    const ready = platform.pageReady()
+    await t.answerListens()
     await flush()
-    platform.on('file', b)
-    platform.off('file', a)
-    t.asks[0]([doc])
-    await flush()
-    t.asks[1]([])
-    await flush()
-    expect(a).not.toHaveBeenCalled()
-    expect(b.mock.calls).toEqual([[{}, doc]])
-  })
-
-  it('while two listeners are subscribed the newer one takes the document', async () => {
-    const t = heldFiles()
-    const platform = createTauriPlatform(t.api, start)
-    const a = vi.fn()
-    const b = vi.fn()
-    platform.on('file', a)
-    platform.on('file', b)
-    await flush()
-    t.asks[0]([doc])
-    await flush()
-    expect(a).not.toHaveBeenCalled()
-    expect(b).toHaveBeenCalledTimes(1)
-  })
-
-  it('subscribing again after the document came does not bring it again', async () => {
-    const t = heldFiles()
-    const platform = createTauriPlatform(t.api, start)
-    const a = vi.fn()
-    platform.on('file', a)
-    await flush()
-    t.asks[0]([doc])
-    await flush()
-    platform.off('file', a)
-    platform.on('file', a)
-    await flush()
-    t.asks[1]([])
-    await flush()
-    expect(a).toHaveBeenCalledTimes(1)
-  })
-
-  it('asks one at a time', async () => {
-    const t = heldFiles()
-    const platform = createTauriPlatform(t.api, start)
-    platform.on('file', vi.fn())
-    platform.on('file', vi.fn())
+    await t.answerListens()
+    await ready
+    t.handlers.get('files-available')({ payload: {} })
+    platform.retakeFiles()
     await flush()
     expect(t.asks).toHaveLength(1)
     t.asks[0]([])
     await flush()
     expect(t.asks).toHaveLength(2)
+    t.asks[1]([doc])
+    await flush()
+    expect(t.asks).toHaveLength(3)
+    t.asks[2]([doc])
+    await flush()
+    // the same offer twice: the window passes over the one it has answered
+    expect(listener).toHaveBeenCalledTimes(2)
+  })
+
+  it('a take that fails is tried again on its own; constant failure stops after three tries and tells the window', async () => {
+    vi.useFakeTimers()
+    try {
+      let fail = 1
+      const t = fakeTauri()
+      const listener = vi.fn()
+      t.api.invoke = vi.fn((command: string) => {
+        if (command === 'take_files') return fail-- > 0 ? Promise.reject(new Error('lost')) : Promise.resolve([doc])
+        return Promise.resolve(undefined)
+      }) as TauriApi['invoke']
+      const platform = createTauriPlatform(t.api, start)
+      platform.on('file', listener)
+      const ready = platform.pageReady()
+      await t.answerListens()
+      await flush()
+      await t.answerListens()
+      await ready
+      await flush()
+      expect(listener).not.toHaveBeenCalled()
+      await vi.advanceTimersByTimeAsync(1000)
+      await flush()
+      expect(listener.mock.calls).toEqual([[{}, doc]])
+      // constant failure: three tries more, then the message
+      fail = 100
+      platform.retakeFiles()
+      await flush()
+      await vi.advanceTimersByTimeAsync(1000 + 2000 + 4000 + 8000)
+      await flush()
+      const takes = (t.api.invoke as any).mock.calls.filter((c: unknown[]) => c[0] === 'take_files')
+      expect(takes).toHaveLength(2 + 4)
+      const messages = (t.api.invoke as any).mock.calls.filter((c: unknown[]) => c[0] === 'show_message_box')
+      expect(messages).toHaveLength(1)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('a save and the taking of a document go to the shell commands and answer what they answer', async () => {
