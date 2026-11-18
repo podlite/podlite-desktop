@@ -243,6 +243,11 @@ impl Registry {
         self.quitting = true;
     }
 
+    // the quit was stopped: files go to windows again
+    pub fn unquit(&mut self) {
+        self.quitting = false;
+    }
+
     pub fn quitting(&self) -> bool {
         self.quitting
     }

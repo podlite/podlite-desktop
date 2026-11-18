@@ -49,6 +49,10 @@ export type Platform = {
   documentOpened(offerId: number): Promise<Opened>
   // the window did not take an offered document (Cancel, a failed save): the file is free for another window
   documentDeclined(offerId: number): void
+  // the window's answer about closing it (to close-requested): yes lets it close
+  closeReady(request: number, ok: boolean): void
+  // the window's answer to the quit question of one attempt (to quit-requested)
+  quitReady(attempt: number, ok: boolean, reason?: string): void
   // what the window's editor shows now, for the session; generation is the document it shows it for
   sessionState(snapshot: { generation: number; seq: number; editorState: unknown }): void
   setWindowTitle(title: string): void

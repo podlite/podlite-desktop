@@ -21,6 +21,11 @@ notify = "=6.1.1"
 libc = "0.2"
 sha2 = "0.10"
 
+# the quit macOS asks for (Dock, logout) is held by a method added to the window library's app delegate (quit_hook.rs);
+# the same version the window library uses
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "=0.6.5"
+
 [dev-dependencies]
 tempfile = "=3.27.0"
 

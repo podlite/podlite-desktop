@@ -10,6 +10,8 @@ export const fakePlatform = (overrides: Partial<Platform> = {}): Platform => ({
   documentOpened: vi.fn(() => Promise.resolve({ generation: 1, version: 0 })),
   documentDeclined: vi.fn(),
   sessionState: vi.fn(),
+  closeReady: vi.fn(),
+  quitReady: vi.fn(),
   setWindowTitle: vi.fn(),
   openUrl: vi.fn(),
   showMessageBox: vi.fn(() => Promise.resolve({ response: 0 })),

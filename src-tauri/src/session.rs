@@ -145,8 +145,8 @@ impl Pending {
     }
 }
 
-// Quitting: the first request holds the exit while the last session is written; requests meanwhile change nothing;
-// once it is written the exit goes through
+// Quitting: the last session is written once every window agreed (exit.rs); while it is written the background
+// writer is quiet; once written the exit goes through; an attempt stopped while it is written brings the app back
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Exit {
     Running,
@@ -154,30 +154,24 @@ pub enum Exit {
     Allowed,
 }
 
-#[derive(Debug, PartialEq)]
-pub enum OnExitRequest {
-    // hold the exit and write the last session
-    HoldAndWrite,
-    // hold the exit, the last session is being written
-    Hold,
-    // let it go
-    Let,
-}
-
 impl Exit {
-    pub fn requested(&mut self) -> OnExitRequest {
-        match self {
-            Exit::Running => {
-                *self = Exit::Writing;
-                OnExitRequest::HoldAndWrite
-            }
-            Exit::Writing => OnExitRequest::Hold,
-            Exit::Allowed => OnExitRequest::Let,
+    // the last session is to be written: true only the first time
+    pub fn writing(&mut self) -> bool {
+        let first = *self == Exit::Running;
+        if first {
+            *self = Exit::Writing;
         }
+        first
     }
     // the last session is written, or could not be: the exit goes through either way
     pub fn written(&mut self) {
         *self = Exit::Allowed;
+    }
+    // the attempt was stopped while the session was written: the app runs on
+    pub fn back(&mut self) {
+        if *self == Exit::Writing {
+            *self = Exit::Running;
+        }
     }
 }
 
@@ -401,12 +395,17 @@ mod tests {
     }
 
     #[test]
-    fn two_exit_requests_write_the_last_session_once_and_then_let_the_exit_go() {
+    fn the_last_session_is_written_once_and_a_stopped_attempt_brings_the_app_back() {
         let mut exit = Exit::Running;
-        assert_eq!(exit.requested(), OnExitRequest::HoldAndWrite);
-        assert_eq!(exit.requested(), OnExitRequest::Hold);
+        assert!(exit.writing());
+        assert!(!exit.writing(), "a second time writes nothing");
+        exit.back();
+        assert_eq!(exit, Exit::Running);
+        assert!(exit.writing());
         exit.written();
-        assert_eq!(exit.requested(), OnExitRequest::Let);
+        assert_eq!(exit, Exit::Allowed);
+        exit.back();
+        assert_eq!(exit, Exit::Allowed, "once allowed, the exit stays allowed");
     }
 
     #[test]

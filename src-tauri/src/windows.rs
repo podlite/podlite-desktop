@@ -2,8 +2,9 @@
 // The registry decides where files go and which window a menu command reaches; the session writer keeps what is open
 // for the next start. Events go to one window by its label, and commands know their window from Tauri, not from
 // what the page says.
+use crate::exit::{Barrier, Closes, OnClose, OnCloseAnswer, Outcome, Purpose, Then};
 use crate::registry::{Claim, OpenTo, Registry};
-use crate::session::{self, Bounds, Exit, OnExitRequest, Session, WindowEntry, Writer};
+use crate::session::{self, Bounds, Exit, Session, WindowEntry, Writer};
 use crate::{doc, save, watch, Changed, FilePayload};
 use serde_json::Value;
 use std::collections::HashMap;
@@ -42,6 +43,12 @@ pub struct Shell {
     writer: Writer,
     exit: Mutex<Exit>,
     open_in_preview: AtomicBool,
+    barrier: Mutex<Barrier>,
+    started: std::time::Instant,
+    ticking: AtomicBool,
+    // macOS waits for one answer to the quit it asked for (Dock, logout)
+    system_waiting: AtomicBool,
+    closes: Mutex<Closes>,
 }
 
 // labels w1, w2, …: in the session the windows keep the order they were made in
@@ -61,7 +68,17 @@ impl Shell {
             writer,
             exit: Mutex::new(Exit::Running),
             open_in_preview: AtomicBool::new(open_in_preview),
+            barrier: Mutex::new(Barrier::default()),
+            started: std::time::Instant::now(),
+            ticking: AtomicBool::new(false),
+            system_waiting: AtomicBool::new(false),
+            closes: Mutex::new(Closes::default()),
         }
+    }
+
+    // the protocol's clock: milliseconds since the shell started
+    fn now(&self) -> u64 {
+        self.started.elapsed().as_millis() as u64
     }
 
     pub fn open_in_preview(&self) -> bool {
@@ -252,7 +269,10 @@ impl Shell {
 
     // A window is gone. While the app runs it leaves the session, and the offers it had not taken go to a new window;
     // when the app quits, the session was already written with it.
-    fn destroyed(&self, app: &AppHandle, label: &str) {
+    fn destroyed(self: &Arc<Self>, app: &AppHandle, label: &str) {
+        self.closes.lock().unwrap().gone(label);
+        let outcome = self.barrier.lock().unwrap().gone(label);
+        self.apply(app, outcome);
         if *self.exit.lock().unwrap() != Exit::Running {
             return;
         }
@@ -264,36 +284,175 @@ impl Shell {
         }
     }
 
-    // Quit: the first request holds the exit while the last session is written; every request meanwhile is held too;
-    // once written, the exit the shell asks for goes through.
+    // An exit request (the Quit item, the last window on Windows and Linux): held and turned into an attempt of the
+    // quit protocol, unless the protocol has let the exit go.
     pub fn exit_requested(self: &Arc<Self>, app: &AppHandle, api: &tauri::ExitRequestApi) {
-        let decision = self.exit.lock().unwrap().requested();
-        log(format!("exit requested: {decision:?}"));
-        match decision {
-            OnExitRequest::Let => {}
-            OnExitRequest::Hold => api.prevent_exit(),
-            OnExitRequest::HoldAndWrite => {
-                api.prevent_exit();
-                self.registry.lock().unwrap().quit();
+        let allowed = *self.exit.lock().unwrap() == Exit::Allowed;
+        log(format!("exit requested: {}", if allowed { "let" } else { "held" }));
+        if allowed {
+            return;
+        }
+        api.prevent_exit();
+        self.begin(app, Purpose::Quit, false);
+    }
+
+    // A quit macOS asks for (Dock, logout, AppleScript): true when it is to wait for the protocol's answer, false
+    // when the protocol has already let the exit go.
+    pub fn system_quit(self: &Arc<Self>, app: &AppHandle) -> bool {
+        if *self.exit.lock().unwrap() == Exit::Allowed {
+            return false;
+        }
+        self.system_waiting.store(true, Ordering::SeqCst);
+        self.begin(app, Purpose::Quit, true);
+        true
+    }
+
+    pub fn begin(self: &Arc<Self>, app: &AppHandle, purpose: Purpose, from_system: bool) {
+        let windows = self.labels();
+        let outcome = self.barrier.lock().unwrap().start(purpose, windows, from_system, self.now());
+        self.apply(app, outcome);
+        self.tick_while_needed(app);
+    }
+
+    // the answer of a window to the quit question
+    pub fn quit_answer(self: &Arc<Self>, app: &AppHandle, label: &str, attempt: u64, ready: bool, reason: &str) {
+        let outcome = self.barrier.lock().unwrap().answer(attempt, label, ready, reason, self.now());
+        self.apply(app, outcome);
+    }
+
+    // a dialog of the shell opens or closes in a window: its clock stands while one is open
+    pub fn dialog(&self, label: &str, open: bool) {
+        self.barrier.lock().unwrap().dialog(label, open, self.now());
+    }
+
+    fn apply(self: &Arc<Self>, app: &AppHandle, outcome: Outcome) {
+        match outcome {
+            Outcome::Ask { attempt, window } => {
+                log(format!("quit {attempt}: asking {window}"));
+                let _ = app.emit_to(window.as_str(), "quit-requested", serde_json::json!({ "attempt": attempt }));
+            }
+            Outcome::Go { attempt, .. } => self.go(app, attempt),
+            Outcome::Blocked { attempt, window, reason } => {
+                log(format!("quit {attempt} stopped by {}: {reason}", window.as_deref().unwrap_or("the shell")));
+                self.registry.lock().unwrap().unquit();
+                self.exit.lock().unwrap().back();
                 for label in self.labels() {
-                    if let Some(window) = app.get_webview_window(&label) {
-                        self.place_changed_quietly(&window);
+                    let _ = app.emit_to(label.as_str(), "quit-blocked", serde_json::json!({ "attempt": attempt }));
+                }
+                self.answer_system(app, false);
+            }
+            Outcome::Pending | Outcome::Stale => {}
+        }
+    }
+
+    // Every window said ready. Under the registry's lock the windows are checked against the ones that agreed and no
+    // new window or document comes in; then the last session is written and the purpose carried out, once.
+    fn go(self: &Arc<Self>, app: &AppHandle, attempt: u64) {
+        let Some(agreed) = self.barrier.lock().unwrap().going_with(attempt) else { return };
+        {
+            let mut registry = self.registry.lock().unwrap();
+            if registry.labels().into_iter().collect::<std::collections::BTreeSet<_>>() != agreed {
+                drop(registry);
+                let outcome = self.barrier.lock().unwrap().failed(attempt, "the windows changed");
+                return self.apply(app, outcome);
+            }
+            registry.quit();
+        }
+        if !self.exit.lock().unwrap().writing() {
+            return;
+        }
+        for label in self.labels() {
+            if let Some(window) = app.get_webview_window(&label) {
+                self.place_changed_quietly(&window);
+            }
+        }
+        let last = self.session();
+        let shell = Arc::clone(self);
+        let app = app.clone();
+        std::thread::spawn(move || {
+            if !cfg!(feature = "red-exit") {
+                match shell.writer.last(last) {
+                    Ok(()) => log("last version written"),
+                    Err(e) => log(format!("last version not written: {e}")),
+                }
+            }
+            let then = shell.barrier.lock().unwrap().written(attempt);
+            match then {
+                Some(Then::Exit) => {
+                    shell.exit.lock().unwrap().written();
+                    if !shell.answer_system(&app, true) {
+                        app.exit(0);
                     }
                 }
-                let last = self.session();
-                let shell = Arc::clone(self);
-                let app = app.clone();
-                std::thread::spawn(move || {
-                    if !cfg!(feature = "red-exit") {
-                        match shell.writer.last(last) {
-                            Ok(()) => log("last version written"),
-                            Err(e) => log(format!("last version not written: {e}")),
-                        }
-                    }
-                    shell.exit.lock().unwrap().written();
-                    app.exit(0);
-                });
+                // the installer comes with the update (D-85); without one the update cannot go on
+                Some(Then::Install) => {
+                    let outcome = shell.barrier.lock().unwrap().failed(attempt, "no installer");
+                    shell.apply(&app, outcome);
+                }
+                // stopped while it was written: the app runs on
+                None => {}
             }
+        });
+    }
+
+    // macOS gets its one answer, if it waits for one; true when it did
+    fn answer_system(&self, app: &AppHandle, quit: bool) -> bool {
+        if !self.system_waiting.swap(false, Ordering::SeqCst) {
+            return false;
+        }
+        self.barrier.lock().unwrap().system_answered();
+        crate::quit_hook::reply(app, quit);
+        true
+    }
+
+    // the protocol's time passes on a thread of its own while an attempt runs or macOS waits
+    fn tick_while_needed(self: &Arc<Self>, app: &AppHandle) {
+        if self.ticking.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let shell = Arc::clone(self);
+        let app = app.clone();
+        std::thread::spawn(move || loop {
+            std::thread::sleep(std::time::Duration::from_millis(250));
+            let outcome = shell.barrier.lock().unwrap().tick(shell.now());
+            shell.apply(&app, outcome);
+            let barrier = shell.barrier.lock().unwrap();
+            if !barrier.holds_closes() && !barrier.waits_for_system() {
+                shell.ticking.store(false, Ordering::SeqCst);
+                return;
+            }
+        });
+    }
+
+    // A window is asked to close (its button, Close Window): held while a quit runs; otherwise held and the window
+    // asked about its unsaved text, once; its yes lets the next close through (exit.rs, Closes).
+    fn close_requested(&self, app: &AppHandle, label: &str, api: &tauri::CloseRequestApi) {
+        let quitting = self.barrier.lock().unwrap().holds_closes();
+        let on = self.closes.lock().unwrap().requested(label, quitting);
+        match on {
+            OnClose::Let => {}
+            OnClose::Hold => api.prevent_close(),
+            OnClose::Ask(request) => {
+                api.prevent_close();
+                let _ = app.emit_to(label, "close-requested", serde_json::json!({ "request": request }));
+            }
+        }
+    }
+
+    // the window's answer about closing
+    pub fn close_answer(&self, app: &AppHandle, label: &str, request: u64, ok: bool) {
+        let quitting = self.barrier.lock().unwrap().holds_closes();
+        let answer = self.closes.lock().unwrap().answered(label, request, ok, quitting);
+        match answer {
+            OnCloseAnswer::Close => {
+                if let Some(window) = app.get_webview_window(label) {
+                    let _ = window.close();
+                }
+            }
+            OnCloseAnswer::Blocked => {
+                let _ = app.emit_to(label, "close-blocked", serde_json::json!({ "request": request }));
+            }
+            OnCloseAnswer::Stay | OnCloseAnswer::Stale => {}
         }
     }
 
@@ -409,6 +568,9 @@ fn make_window(
             .unwrap()
             .insert(label.clone(), OneWindow { docs, watch, launch: Vec::new(), snapshot, geometry });
     }
+    // a window made during a quit attempt was not asked: the attempt stops
+    let appeared = shell.barrier.lock().unwrap().appeared(&label);
+    shell.apply(app, appeared);
     let mut refused = None;
     if let Some(path) = file {
         match shell.offer(&label, path, entry.and_then(|e| e.editor_state.clone())) {
@@ -444,6 +606,7 @@ fn make_window(
                     shell.place_changed(&window);
                 }
             }
+            WindowEvent::CloseRequested { api, .. } => shell.close_requested(&events, &of, api),
             WindowEvent::Destroyed => shell.destroyed(&events, &of),
             _ => {}
         }
