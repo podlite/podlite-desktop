@@ -698,6 +698,9 @@ fn make_window(
                 }
             }
             WindowEvent::CloseRequested { api, .. } => shell.close_requested(&events, &of, api),
+            WindowEvent::DragDrop(tauri::DragDropEvent::Drop { paths, .. }) => {
+                log(format!("drop on {of}: {} path(s)", paths.len()));
+            }
             WindowEvent::Destroyed => shell.destroyed(&events, &of),
             _ => {}
         }
