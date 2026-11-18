@@ -73,24 +73,37 @@ impl Shell {
         self.changed();
     }
 
-    // the session as it stands: every window, in the order they were made
+    // The session as it stands: every window, in the order they were made. It is read from the registry, where Open
+    // routes and claims a file in one step: a window keeps the file being opened in it, read or not, and a window
+    // routed but not yet made is there with its file, so a Quit or a crash meanwhile brings the file back
+    // (locks: registry, then windows).
     pub fn session(&self) -> Session {
+        let registry = self.registry.lock().unwrap();
         let windows = self.windows.lock().unwrap();
-        let mut labels: Vec<&String> = windows.keys().collect();
+        let mut labels = registry.labels();
         labels.sort_by_key(|l| label_number(l));
         Session {
             windows: labels
-                .into_iter()
-                .map(|label| {
-                    let w = &windows[label];
-                    // a window with no document yet keeps the file it is being given: a Quit or a crash before the
-                    // window takes it would otherwise bring the window back empty
-                    WindowEntry {
-                        file_path: w.docs.path().or_else(|| w.docs.offered()).map(|p| p.to_string_lossy().into_owned()),
-                        bounds: w.geometry.bounds,
-                        is_maximized: w.geometry.maximized,
-                        is_full_screen: w.geometry.full_screen,
-                        editor_state: w.snapshot.as_ref().map(|s| s.state.clone()),
+                .iter()
+                .filter_map(|label| {
+                    let w = windows.get(label);
+                    let file = w.and_then(|w| w.docs.path()).or_else(|| registry.being_opened_in(label));
+                    let file_path = file.map(|p| p.to_string_lossy().into_owned());
+                    match w {
+                        Some(w) => Some(WindowEntry {
+                            file_path,
+                            bounds: w.geometry.bounds,
+                            is_maximized: w.geometry.maximized,
+                            is_full_screen: w.geometry.full_screen,
+                            editor_state: w.snapshot.as_ref().map(|s| s.state.clone()),
+                        }),
+                        None => file_path.map(|file_path| WindowEntry {
+                            file_path: Some(file_path),
+                            bounds: None,
+                            is_maximized: false,
+                            is_full_screen: false,
+                            editor_state: None,
+                        }),
                     }
                 })
                 .collect(),
@@ -377,6 +390,13 @@ fn make_window(
             return Ok(label);
         }
         registry.add(&label);
+        // a restored window claims its file here, as Open does when it routes one (see session)
+        if let Some(path) = file {
+            let target = save::save_target(path).unwrap_or_else(|_| path.to_path_buf());
+            if registry.owner_of(&target).is_none() {
+                let _ = registry.claim(&target, &label, Claim::Offered(0));
+            }
+        }
         shell
             .windows
             .lock()
@@ -536,11 +556,9 @@ mod tests {
     }
 
     #[test]
-    fn a_window_keeps_the_file_it_is_given_in_the_session_until_it_takes_or_turns_it_down() {
+    fn a_file_being_opened_is_in_the_session_from_the_moment_it_is_routed() {
         let dir = tempfile::tempdir().unwrap();
-        let file = dir.path().join("a.podlite");
-        std::fs::write(&file, "=head1 A").unwrap();
-        let held = save::save_target(&file).unwrap().to_string_lossy().into_owned();
+        let (a, b) = (dir.path().join("a.podlite"), dir.path().join("b.podlite"));
         let shell = Shell::new(Writer::start(dir.path().join("data"), |_| {}), false);
         let docs = Arc::new(doc::Documents::new(|_| true));
         let watch = Arc::new(watch::Watch::new(|_| {}));
@@ -551,15 +569,32 @@ mod tests {
             snapshot: None,
             geometry: Geometry::default(),
         };
-        shell.windows.lock().unwrap().insert("w1".into(), one);
-        shell.registry.lock().unwrap().add("w1");
-        let first = shell.offer("w1", &file, None).unwrap();
-        assert_eq!(shell.session().windows[0].file_path.as_deref(), Some(held.as_str()));
-        docs.decline(first.offer_id);
-        assert_eq!(shell.session().windows[0].file_path, None, "turned down: the window is empty");
-        let second = shell.offer("w1", &file, None).unwrap();
-        shell.accept("w1", second.offer_id).unwrap();
-        assert_eq!(shell.session().windows[0].file_path.as_deref(), Some(held.as_str()), "taken: the document");
+        let first = shell.registry.lock().unwrap().new_label();
+        assert_eq!(first, "w1");
+        shell.registry.lock().unwrap().add(&first);
+        shell.windows.lock().unwrap().insert(first, one);
+        let files = |s: &Shell| s.session().windows.into_iter().map(|w| w.file_path).collect::<Vec<_>>();
+        let name = |p: &Path| Some(p.to_string_lossy().into_owned());
+        // routed into the empty window, not read yet
+        assert_eq!(shell.registry.lock().unwrap().route(&a, Some("w1")), Some(OpenTo::Into("w1".into())));
+        assert_eq!(files(&shell), vec![name(&a)]);
+        // routed to a new window that is not made yet
+        let Some(OpenTo::Into(second)) = shell.registry.lock().unwrap().route(&b, Some("w1")) else {
+            panic!("no window")
+        };
+        assert_eq!(files(&shell), vec![name(&a), name(&b)]);
+        // turned down: the window is empty again; the window never made is gone with its file
+        shell.registry.lock().unwrap().release(&a, "w1");
+        shell.registry.lock().unwrap().release(&b, &second);
+        shell.registry.lock().unwrap().remove(&second);
+        assert_eq!(files(&shell), vec![None]);
+        // read and taken: the document
+        std::fs::write(&a, "=head1 A").unwrap();
+        let held = save::save_target(&a).unwrap();
+        let offer = shell.offer("w1", &a, None).unwrap();
+        assert_eq!(files(&shell), vec![name(&held)]);
+        shell.accept("w1", offer.offer_id).unwrap();
+        assert_eq!(files(&shell), vec![name(&held)]);
     }
 
     #[test]

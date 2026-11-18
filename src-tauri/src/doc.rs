@@ -125,12 +125,6 @@ impl Documents {
         self.current.lock().unwrap().path.clone()
     }
 
-    // the file of the newest offer the window has not taken or turned down yet
-    pub fn offered(&self) -> Option<PathBuf> {
-        let offers = self.offers.lock().unwrap();
-        offers.keys().max().map(|id| offers[id].path.clone())
-    }
-
     pub fn watching(&self) -> bool {
         self.current.lock().unwrap().watching
     }

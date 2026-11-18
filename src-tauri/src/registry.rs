@@ -66,6 +66,18 @@ impl Registry {
         self.windows.keys().cloned().collect()
     }
 
+    // the file routed to the window and not yet taken or turned down by it: the newest offer, the routing claim first
+    pub fn being_opened_in(&self, label: &str) -> Option<PathBuf> {
+        self.files
+            .iter()
+            .filter_map(|(path, (owner, claim))| match claim {
+                Claim::Offered(id) if owner == label => Some((*id, path)),
+                _ => None,
+            })
+            .max_by_key(|(id, _)| *id)
+            .map(|(_, path)| path.clone())
+    }
+
     // A window is gone: its file and offers are free; the offers it had not taken are given back to be moved to a new
     // window, unless the app is quitting. A save it started keeps its claim until the save ends: the claim lives as long
     // as the operation, not the window.
