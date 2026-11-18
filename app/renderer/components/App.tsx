@@ -768,24 +768,43 @@ const App = () => {
   )
 
   // Last of the effects, after every subscription above was made: once they are confirmed the shell is told the page
-  // listens (plan D-82); until it answers the page stays frozen, then it thaws and takes its documents.
+  // listens (plan D-82); until it answers the page stays frozen, then it thaws and takes its documents. A failed try
+  // is made again after 1, 2 and 4 seconds; after that the window says it cannot work and stays frozen, as the shell
+  // would let it close without asking about its text.
   useEffect(() => {
     startingRef.current = true
     showFrozen()
     let gone = false
-    getPlatform()
-      .pageReady()
-      .then(
-        () => {
-          if (gone) return
-          startingRef.current = false
-          showFrozen()
-        },
-        // the shell does not know the page listens: it stays frozen, so nothing typed can be closed without a question
-        error => console.error('The window could not tell the shell it listens:', error),
-      )
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const tryReady = (failures: number) =>
+      getPlatform()
+        .pageReady()
+        .then(
+          () => {
+            if (gone) return
+            startingRef.current = false
+            showFrozen()
+          },
+          error => {
+            if (gone) return
+            console.error('The window could not tell the shell it listens:', error)
+            if (failures < 3) {
+              timer = setTimeout(() => tryReady(failures + 1), 1000 * 2 ** failures)
+              return
+            }
+            getPlatform()
+              .showMessageBox({
+                type: 'error',
+                message: 'This window cannot work',
+                detail: 'It could not connect to the app. Close it and open the document again.',
+              })
+              .catch(() => {})
+          },
+        )
+    tryReady(0)
     return () => {
       gone = true
+      clearTimeout(timer)
     }
   }, [])
 

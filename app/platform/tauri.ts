@@ -37,6 +37,7 @@ export const createTauriPlatform = (api: TauriApi, start: TauriStart): Platform 
   let retry: ReturnType<typeof setTimeout> | undefined
   // a subscription the shell refused: the page cannot say it listens (pageReady fails, the page stays frozen)
   const refused = new Set<string>()
+  let wakeHeard = false
   const deliverFiles = () => {
     const listener = Array.from(subscriptions.get('file')?.keys() ?? []).pop()
     if (!listener) return
@@ -108,7 +109,11 @@ export const createTauriPlatform = (api: TauriApi, start: TauriStart): Platform 
     pageReady: async () => {
       await Promise.all(Array.from(unconfirmed.values()).flatMap(set => Array.from(set)))
       if (refused.size > 0) throw new Error(`the shell refused to send ${Array.from(refused).join(', ')}`)
-      await api.listen('files-available', () => askForFiles())
+      // once, however often the page asks again after a failure
+      if (!wakeHeard) {
+        await api.listen('files-available', () => askForFiles())
+        wakeHeard = true
+      }
       await api.invoke('page_ready')
       askForFiles()
     },

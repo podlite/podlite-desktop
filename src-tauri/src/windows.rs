@@ -5,7 +5,7 @@
 use crate::exit::{Barrier, Closes, OnClose, OnCloseAnswer, Outcome, Purpose, Then};
 use crate::registry::{Claim, OpenTo, Registry};
 use crate::session::{self, Bounds, Exit, Session, WindowEntry, Writer};
-use crate::system_open::{Receiver, Request};
+use crate::system_open::{Pushed, Receiver, Request};
 use crate::{doc, save, watch, Changed, FilePayload};
 use serde_json::Value;
 use std::collections::HashMap;
@@ -392,6 +392,7 @@ impl Shell {
                 }
                 self.answer_system(app, false);
                 // files from the system that waited for the quit go on now
+                app.state::<Mutex<Receiver>>().lock().unwrap().reopen();
                 wake_requests(app);
             }
             Outcome::Pending | Outcome::Stale => {}
@@ -413,10 +414,11 @@ impl Shell {
             } else {
                 registry.quit();
                 drop(registry);
-                // what came from the system while the windows were asked goes no further: the app quits
-                let waiting = app.state::<Mutex<Receiver>>().lock().unwrap().waiting();
-                if waiting > 0 {
-                    log(format!("{waiting} request(s) from the system dropped: the app quits"));
+                // what came from the system while the windows were asked goes no further: the app quits; what comes
+                // later is dropped as it comes (and said so)
+                let dropped = app.state::<Mutex<Receiver>>().lock().unwrap().close_for_quit();
+                if dropped > 0 {
+                    log(format!("{dropped} request(s) from the system dropped: the app quits"));
                 }
                 if !self.exit.lock().unwrap().writing() {
                     return;
@@ -891,9 +893,16 @@ pub fn on_run_event(app: &AppHandle, event: &RunEvent) {
                 return;
             }
             let count = paths.len();
-            let now = app.state::<Mutex<Receiver>>().lock().unwrap().push(Request::Paths(paths));
-            log(format!("opened {count} file(s) {}", if now { "after the start" } else { "before the start" }));
-            if now {
+            let pushed = app.state::<Mutex<Receiver>>().lock().unwrap().push(Request::Paths(paths));
+            log(format!(
+                "opened {count} file(s): {pushed:?} ({})",
+                match pushed {
+                    Pushed::Now => "after the start",
+                    Pushed::Later => "before the start, or during a quit",
+                    Pushed::Dropped => "dropped, the app quits",
+                }
+            ));
+            if pushed == Pushed::Now {
                 carry_out_requests(app);
             }
         }

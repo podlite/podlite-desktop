@@ -564,14 +564,42 @@ describe('the window: offers kept by the shell, and the start (plan D-82)', () =
     }
   })
 
-  it('the page stays frozen when it cannot tell the shell it listens', async () => {
+  it('the page tries again to tell the shell it listens; when it cannot, it says so and stays frozen', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     const error = vi.spyOn(console, 'error').mockImplementation(() => {})
-    const w = await mountWindow({ pageReady: vi.fn(() => Promise.reject(new Error('refused'))) })
+    const pageReady = vi
+      .fn()
+      .mockImplementationOnce(() => Promise.reject(new Error('refused')))
+      .mockImplementationOnce(() => Promise.resolve())
+    const w = await mountWindow({ pageReady })
     try {
       await settle()
       expect(document.body.hasAttribute('inert')).toBe(true)
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1000)
+      })
+      await settle()
+      expect(pageReady).toHaveBeenCalledTimes(2)
+      expect(document.body.hasAttribute('inert')).toBe(false)
     } finally {
       w.unmount()
+    }
+    const never = vi.fn(() => Promise.reject(new Error('refused')))
+    const v = await mountWindow({ pageReady: never })
+    try {
+      await settle()
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1000 + 2000 + 4000)
+      })
+      await settle()
+      expect(never).toHaveBeenCalledTimes(4)
+      expect(v.platform.showMessageBox).toHaveBeenCalledWith(
+        expect.objectContaining({ message: 'This window cannot work' }),
+      )
+      expect(document.body.hasAttribute('inert')).toBe(true)
+    } finally {
+      v.unmount()
+      vi.useRealTimers()
       error.mockRestore()
       document.body.removeAttribute('inert')
     }
