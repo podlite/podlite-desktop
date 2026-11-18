@@ -26,6 +26,42 @@
       "icons/128x128@2x.png",
       "icons/icon.icns",
       "icons/icon.ico"
+    ],
+    "fileAssociations": [
+      {
+        "ext": [
+          "podlite"
+        ],
+        "name": "Podlite Text",
+        "description": "Podlite document",
+        "role": "Editor",
+        "exportedType": {
+          "identifier": "org.podlite.desktop.dev.document",
+          "conformsTo": [
+            "public.plain-text"
+          ]
+        }
+      },
+      {
+        "ext": [
+          "pod6",
+          "rakudoc"
+        ],
+        "name": "Podlite Text",
+        "role": "Editor"
+      },
+      {
+        "ext": [
+          "md",
+          "markdown",
+          "mkdn",
+          "mkd",
+          "mdown"
+        ],
+        "name": "Markdown",
+        "role": "Editor",
+        "mimeType": "text/markdown"
+      }
     ]
   }
 }

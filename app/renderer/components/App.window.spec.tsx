@@ -416,7 +416,8 @@ describe('the window: closing and quitting with unsaved text', () => {
       await w.send('file', offer('other', '/n/b.podlite', 5))
       await w.send('menu-file-save', {})
       await settle()
-      expect(documentDeclined).toHaveBeenCalledWith(5)
+      // passed over, not turned down: it stays with the shell for after the window thaws
+      expect(documentDeclined).not.toHaveBeenCalledWith(5)
       expect(showMessageBox).toHaveBeenCalledTimes(2)
       expect(saveFile).not.toHaveBeenCalled()
       release({ response: 1 })
@@ -498,6 +499,90 @@ describe('the window: the menu shortcuts it catches itself, and Delete', () => {
       expect(w.editorText()).toBe('one')
     } finally {
       w.unmount()
+    }
+  })
+})
+
+describe('the window: offers kept by the shell, and the start', () => {
+  const offer = (content: string, filePath: string, offerId: number) => ({
+    content,
+    filePath,
+    fileType: 'podlite',
+    offerId,
+  })
+
+  it('an offer given at every take is answered once', async () => {
+    const documentOpened = vi.fn(() => Promise.resolve({ generation: 1, version: 0 }))
+    const documentDeclined = vi.fn()
+    const w = await mountWindow({ documentOpened, documentDeclined })
+    try {
+      await w.send('file', offer('one', '/n/a.podlite', 7))
+      await settle()
+      await w.send('file', offer('one', '/n/a.podlite', 7))
+      await settle()
+      expect(documentOpened.mock.calls).toEqual([[7]])
+      // nor is the taken offer turned down the second time it comes
+      expect(documentDeclined).not.toHaveBeenCalled()
+    } finally {
+      w.unmount()
+    }
+  })
+
+  it('a frozen window passes an offer over and takes it after it thaws', async () => {
+    const answers = [2]
+    const documentOpened = vi.fn(() => Promise.resolve({ generation: 2, version: 0 }))
+    const documentDeclined = vi.fn()
+    const w = await mountWindow({
+      documentOpened,
+      documentDeclined,
+      showMessageBox: vi.fn(() => Promise.resolve({ response: answers.shift()! })),
+    })
+    try {
+      await w.send('file', offer('first', '/n/a.podlite', 1))
+      await settle()
+      await w.type(' unsaved')
+      let release: (a: { response: number }) => void = () => {}
+      w.platform.showMessageBox = vi.fn(() => new Promise(resolve => (release = resolve))) as any
+      await w.send('close-requested', { request: 1 })
+      await settle()
+      await w.send('file', offer('second', '/n/b.podlite', 2))
+      await settle()
+      expect(documentDeclined).not.toHaveBeenCalled()
+      expect(documentOpened).not.toHaveBeenCalledWith(2)
+      release({ response: 2 })
+      await settle()
+      expect(w.platform.retakeFiles).toHaveBeenCalled()
+      // the take after thawing brings it again; the question about the unsaved text is asked then
+      w.platform.showMessageBox = vi.fn(() => Promise.resolve({ response: 1 })) as any
+      await w.send('file', offer('second', '/n/b.podlite', 2))
+      await settle()
+      expect(documentOpened).toHaveBeenCalledWith(2)
+      expect(w.editorText()).toBe('second')
+    } finally {
+      w.unmount()
+      document.body.removeAttribute('inert')
+    }
+  })
+
+  it('the page stays frozen until the shell knows it listens; a stopped quit does not thaw it', async () => {
+    let ready: () => void = () => {}
+    const documentOpened = vi.fn(() => Promise.resolve({ generation: 1, version: 0 }))
+    const w = await mountWindow({ documentOpened, pageReady: vi.fn(() => new Promise<void>(r => (ready = r))) })
+    try {
+      await settle()
+      expect(document.body.hasAttribute('inert')).toBe(true)
+      await w.send('file', offer('one', '/n/a.podlite', 3))
+      await w.send('quit-requested', { attempt: 1 })
+      await w.send('quit-blocked', { attempt: 1 })
+      await settle()
+      expect(document.body.hasAttribute('inert')).toBe(true)
+      expect(documentOpened).not.toHaveBeenCalled()
+      ready()
+      await settle()
+      expect(document.body.hasAttribute('inert')).toBe(false)
+    } finally {
+      w.unmount()
+      document.body.removeAttribute('inert')
     }
   })
 })

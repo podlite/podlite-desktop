@@ -49,6 +49,10 @@ export type Platform = {
   documentOpened(offerId: number): Promise<Opened>
   // the window did not take an offered document (Cancel, a failed save): the file is free for another window
   documentDeclined(offerId: number): void
+  // the page subscribed to every event of the shell: the shell may now ask it before a close, and it takes its documents
+  pageReady(): Promise<void>
+  // takes the documents the shell holds for the window again (after the window was frozen and passed them over)
+  retakeFiles(): void
   // a menu command caught by the window's own key handler (where the menu does not get the keys)
   menuCommand(id: string): void
   // the shortcuts the window catches itself, and whether it does on this system

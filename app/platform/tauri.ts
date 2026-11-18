@@ -24,12 +24,15 @@ export const createTauriPlatform = (api: TauriApi, start: TauriStart): Platform 
   // subscriptions the shell has not confirmed yet, by channel: a watch waits for them, so the first change
   // it sends is heard
   const unconfirmed = new Map<string, Set<Promise<void>>>()
-  // A document the shell holds for this window (the one named at launch) waits there until the interface listens
-  // for it: each subscription to 'file' asks for it, one ask at a time, and what comes is kept here and goes to the
-  // listener subscribed last, once. The window subscribes again when its state changes, so an answer that comes
-  // between two subscriptions is not lost.
+  // The documents the shell offers this window wait there until the window answers each: a take gives
+  // them without taking them away, so a take whose answer is lost loses nothing; what comes goes to the listener
+  // subscribed last, and the window passes over an offer it has already answered. Takes go one at a time: the first
+  // once the page said it listens (pageReady), then when the shell says more came, and when the window asks again
+  // (after it was frozen). A take that fails is tried again on its own, after 1, 2 and 4 seconds, then the window is
+  // told; a take that succeeds starts the count anew.
   const files: unknown[] = []
   let asking = Promise.resolve()
+  let failures = 0
   const deliverFiles = () => {
     const listener = Array.from(subscriptions.get('file')?.keys() ?? []).pop()
     if (!listener) return
@@ -39,8 +42,27 @@ export const createTauriPlatform = (api: TauriApi, start: TauriStart): Platform 
     asking = asking
       .then(() => api.invoke<unknown[]>('take_files'))
       .then(
-        taken => files.push(...taken),
-        () => console.warn(notYet('take_files')),
+        taken => {
+          failures = 0
+          files.push(...taken)
+        },
+        () => {
+          failures += 1
+          if (failures <= 3) {
+            setTimeout(askForFiles, 1000 * 2 ** (failures - 1))
+            return
+          }
+          console.error('take_files: the shell did not give the documents it holds for this window')
+          api
+            .invoke('show_message_box', {
+              options: {
+                type: 'error',
+                message: 'Cannot open the document',
+                detail: 'The window could not take the document the system asked it to open.',
+              },
+            })
+            .catch(() => console.warn(notYet('showMessageBox')))
+        },
       )
       .then(deliverFiles)
   }
@@ -63,8 +85,15 @@ export const createTauriPlatform = (api: TauriApi, start: TauriStart): Platform 
       if (!unconfirmed.has(channel)) unconfirmed.set(channel, new Set())
       unconfirmed.get(channel)!.add(confirmed)
       confirmed.then(() => unconfirmed.get(channel)!.delete(confirmed))
-      if (channel === 'file') askForFiles()
     },
+    // after every subscription the page made is confirmed: the shell is told the page listens, then the first take
+    pageReady: async () => {
+      await Promise.all(Array.from(unconfirmed.values()).flatMap(set => Array.from(set)))
+      await api.listen('files-available', () => askForFiles()).catch(() => console.warn(notYet('listen to files')))
+      await api.invoke('page_ready').catch(() => console.warn(notYet('pageReady')))
+      askForFiles()
+    },
+    retakeFiles: () => askForFiles(),
     off: (channel, listener) => {
       const entries = subscriptions.get(channel)?.get(listener)
       if (!entries || entries.length === 0) return

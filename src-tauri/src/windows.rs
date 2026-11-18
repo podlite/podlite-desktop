@@ -5,6 +5,7 @@
 use crate::exit::{Barrier, Closes, OnClose, OnCloseAnswer, Outcome, Purpose, Then};
 use crate::registry::{Claim, OpenTo, Registry};
 use crate::session::{self, Bounds, Exit, Session, WindowEntry, Writer};
+use crate::system_open::{Receiver, Request};
 use crate::{doc, save, watch, Changed, FilePayload};
 use serde_json::Value;
 use std::collections::HashMap;
@@ -30,11 +31,12 @@ struct Geometry {
 }
 
 struct OneWindow {
-    // the page listens: it asked for its files (lib.rs take_files)
+    // the page listens to the shell: it said so with page_ready, after it subscribed to every event
     ready: bool,
     docs: Arc<doc::Documents>,
     watch: Arc<watch::Watch>,
-    launch: Vec<FilePayload>,
+    // the offers the window has not taken or turned down yet: kept until it answers
+    offers: Vec<FilePayload>,
     snapshot: Option<Snapshot>,
     geometry: Geometry,
 }
@@ -51,6 +53,8 @@ pub struct Shell {
     // macOS waits for one answer to the quit it asked for (Dock, logout)
     system_waiting: AtomicBool,
     closes: Mutex<Closes>,
+    // the empty window the start made when it had nothing to open, until its page listens
+    startup: Mutex<Option<String>>,
 }
 
 // labels w1, w2, …: in the session the windows keep the order they were made in
@@ -75,6 +79,7 @@ impl Shell {
             ticking: AtomicBool::new(false),
             system_waiting: AtomicBool::new(false),
             closes: Mutex::new(Closes::default()),
+            startup: Mutex::new(None),
         }
     }
 
@@ -146,10 +151,8 @@ impl Shell {
     }
 
     pub fn take_files(&self, label: &str) -> Vec<FilePayload> {
-        let mut windows = self.windows.lock().unwrap();
-        let Some(w) = windows.get_mut(label) else { return Vec::new() };
-        w.ready = true;
-        std::mem::take(&mut w.launch)
+        // given, not taken away: an answer lost on its way leaves them here for the next take
+        self.windows.lock().unwrap().get(label).map(|w| w.offers.clone()).unwrap_or_default()
     }
 
     // a file read for a window and claimed for it; a file it cannot read gives the error back
@@ -165,7 +168,27 @@ impl Shell {
         Ok(file)
     }
 
+    // the window answered an offer: it leaves the window's list
+    fn answered(&self, label: &str, offer_id: u64) {
+        if let Some(w) = self.windows.lock().unwrap().get_mut(label) {
+            w.offers.retain(|o| o.offer_id != offer_id);
+        }
+    }
+
+    // The page subscribed to every event of the shell: from now on a close asks it, and the window is no longer
+    // the start's window a late file from the system may still go into.
+    pub fn page_ready(&self, label: &str) {
+        if let Some(w) = self.windows.lock().unwrap().get_mut(label) {
+            w.ready = true;
+        }
+        let mut startup = self.startup.lock().unwrap();
+        if startup.as_deref() == Some(label) {
+            *startup = None;
+        }
+    }
+
     pub fn accept(&self, label: &str, offer_id: u64) -> Result<(u64, u64, Option<doc::Change>, bool), String> {
+        self.answered(label, offer_id);
         let docs = self.docs(label).ok_or("no such window")?;
         let (generation, version, change) = docs.accept(offer_id)?;
         if let Some(path) = docs.path() {
@@ -176,6 +199,7 @@ impl Shell {
     }
 
     pub fn decline(&self, app: &AppHandle, label: &str, offer_id: u64) {
+        self.answered(label, offer_id);
         let Some(path) = self.docs(label).and_then(|d| d.decline(offer_id)) else { return };
         let reopen = self.release(&path, label);
         if reopen {
@@ -367,6 +391,8 @@ impl Shell {
                     let _ = app.emit_to(label.as_str(), "quit-blocked", serde_json::json!({ "attempt": attempt }));
                 }
                 self.answer_system(app, false);
+                // files from the system that waited for the quit go on now
+                wake_requests(app);
             }
             Outcome::Pending | Outcome::Stale => {}
         }
@@ -624,7 +650,7 @@ fn make_window(
             .windows
             .lock()
             .unwrap()
-            .insert(label.clone(), OneWindow { ready: false, docs, watch, launch: Vec::new(), snapshot, geometry });
+            .insert(label.clone(), OneWindow { ready: false, docs, watch, offers: Vec::new(), snapshot, geometry });
     }
     // a window made during a quit attempt was not asked: the attempt stops
     let appeared = shell.barrier.lock().unwrap().appeared(&label);
@@ -632,7 +658,7 @@ fn make_window(
     let mut refused = None;
     if let Some(path) = file {
         match shell.offer(&label, path, entry.and_then(|e| e.editor_state.clone())) {
-            Ok(payload) => shell.windows.lock().unwrap().get_mut(&label).unwrap().launch.push(payload),
+            Ok(payload) => shell.windows.lock().unwrap().get_mut(&label).unwrap().offers.push(payload),
             Err(e) => {
                 // the claim made when the file was routed here goes with the offer that did not come
                 let target = save::save_target(path).unwrap_or_else(|_| path.to_path_buf());
@@ -712,9 +738,13 @@ pub fn open_file(app: &AppHandle, from: Option<&str>, path: &Path) {
                 shell.release(&target, &label);
             }
         }
+        // the offer waits in the window until it answers; the page is only woken to take it
         OpenTo::Into(label) => match shell.offer(&label, path, None) {
             Ok(payload) => {
-                let _ = app.emit_to(label.as_str(), "file", payload);
+                if let Some(w) = shell.windows.lock().unwrap().get_mut(&label) {
+                    w.offers.push(payload);
+                }
+                let _ = app.emit_to(label.as_str(), "files-available", serde_json::json!({}));
             }
             Err(e) => {
                 shell.release(&target, &label);
@@ -731,38 +761,101 @@ pub fn open_file(app: &AppHandle, from: Option<&str>, path: &Path) {
     }
 }
 
-// At start: the Electron session comes in once, then the windows of the session; the file named on the command line
-// goes to the window that has it, an empty one or a new one; with no window at all, one empty window.
-pub fn restore(app: &AppHandle, session: &Session, launch: Option<PathBuf>) -> tauri::Result<()> {
+// At start: the Electron session comes in once, then the windows of the session; then the files that came before the
+// start (the command line, macOS's Opened, a second launch), taken from the receiver once: the first goes to an empty
+// window of the session if there is one, else each to its own window. With no window at all, one empty window: the
+// start's window, which a file arriving just after the start still goes into.
+pub fn restore(app: &AppHandle, session: &Session) -> tauri::Result<()> {
     for entry in &session.windows {
         let file = entry.file_path.as_ref().map(PathBuf::from);
         open_window(app, Some(entry), file.as_deref())?;
     }
-    if let Some(path) = launch {
-        let shell = app.state::<Arc<Shell>>();
-        let empty = shell.first_empty();
-        if !path.exists() {
-            let label = match empty {
-                Some(label) => label,
-                None => open_window(app, None, None)?,
-            };
-            if let Some(window) = app.get_webview_window(&label) {
-                crate::tell_error(
-                    &window,
-                    format!("Cannot open {}", crate::file_name(&path)),
-                    std::io::Error::from(std::io::ErrorKind::NotFound).to_string(),
-                );
-            }
-        } else if let Some(label) = empty {
-            open_file(app, Some(&label), &path);
-        } else {
-            open_file(app, None, &path);
-        }
-    }
-    if app.state::<Arc<Shell>>().labels().is_empty() {
+    let early = app.state::<Mutex<Receiver>>().lock().unwrap().take_startup();
+    let paths: Vec<PathBuf> = early
+        .into_iter()
+        .flat_map(|r| match r {
+            Request::Paths(paths) => paths,
+            Request::Activate => Vec::new(),
+        })
+        .collect();
+    let shell = Arc::clone(&app.state::<Arc<Shell>>());
+    if cfg!(feature = "red-extra-window") && shell.labels().is_empty() {
         open_window(app, None, None)?;
     }
+    for path in &paths {
+        if let Err(e) = std::fs::File::open(path) {
+            tell_cannot_open(app, shell.first_empty(), path, &e)?;
+        } else if let (Some(label), false) = (shell.first_empty(), cfg!(feature = "red-extra-window")) {
+            open_file(app, Some(&label), path);
+        } else {
+            open_file(app, None, path);
+        }
+    }
+    if shell.labels().is_empty() {
+        let label = open_window(app, None, None)?;
+        *shell.startup.lock().unwrap() = Some(label);
+    }
     Ok(())
+}
+
+// a file asked for from the system that cannot be read: the message goes to the window named, else to an empty one
+fn tell_cannot_open(app: &AppHandle, into: Option<String>, path: &Path, e: &std::io::Error) -> tauri::Result<()> {
+    let label = match into {
+        Some(label) => label,
+        None => open_window(app, None, None)?,
+    };
+    if let Some(window) = app.get_webview_window(&label) {
+        crate::tell_error(&window, format!("Cannot open {}", crate::file_name(path)), crate::read_error_detail(e));
+    }
+    Ok(())
+}
+
+// What came from the system after the start, on the main thread: each file to the window that has it, else to the
+// start's window while its page does not listen yet, else to a new window (as Electron); an activation brings a
+// window to the front. Nothing while a quit runs: it waits in the receiver until the quit stops.
+pub fn carry_out_requests(app: &AppHandle) {
+    let shell = Arc::clone(&app.state::<Arc<Shell>>());
+    let requests = app.state::<Mutex<Receiver>>().lock().unwrap().drain(shell.quit_running());
+    for request in requests {
+        match request {
+            Request::Paths(paths) => {
+                for path in paths {
+                    open_from_system(app, &shell, &path);
+                }
+            }
+            Request::Activate => match shell.labels().into_iter().find_map(|l| app.get_webview_window(&l)) {
+                Some(window) => {
+                    let _ = window.unminimize();
+                    let _ = window.show();
+                    let _ = window.set_focus();
+                }
+                None => {
+                    if let Err(e) = open_window(app, None, None) {
+                        log(format!("no window on activation: {e}"));
+                    }
+                }
+            },
+        }
+    }
+}
+
+fn open_from_system(app: &AppHandle, shell: &Arc<Shell>, path: &Path) {
+    if let Err(e) = std::fs::File::open(path) {
+        if let Err(e) = tell_cannot_open(app, shell.menu_target(), path, &e) {
+            log(format!("no window for the message about {}: {e}", path.display()));
+        }
+        return;
+    }
+    let startup = shell.startup.lock().unwrap().take();
+    open_file(app, startup.as_deref(), path);
+}
+
+// wakes the main thread to carry out what came from the system (from a thread that is not the main one)
+pub fn wake_requests(app: &AppHandle) {
+    let handle = app.clone();
+    if let Err(e) = app.run_on_main_thread(move || carry_out_requests(&handle)) {
+        log(format!("files from the system wait: {e}"));
+    }
 }
 
 pub fn on_run_event(app: &AppHandle, event: &RunEvent) {
@@ -775,6 +868,21 @@ pub fn on_run_event(app: &AppHandle, event: &RunEvent) {
         RunEvent::ExitRequested { api, .. } => {
             let shell = Arc::clone(&app.state::<Arc<Shell>>());
             shell.exit_requested(app, api);
+        }
+        // Finder, «Open With», a drop on the Dock icon: may come before the start, so it goes to the receiver, which is
+        // there from the builder on; after the start it is carried out at once (this is the main thread)
+        #[cfg(target_os = "macos")]
+        RunEvent::Opened { urls } => {
+            let paths: Vec<PathBuf> = urls.iter().filter_map(crate::system_open::path_from_url).collect();
+            if paths.is_empty() {
+                return;
+            }
+            let count = paths.len();
+            let now = app.state::<Mutex<Receiver>>().lock().unwrap().push(Request::Paths(paths));
+            log(format!("opened {count} file(s) {}", if now { "after the start" } else { "before the start" }));
+            if now {
+                carry_out_requests(app);
+            }
         }
         // a click on the Dock icon: with no window at all one empty window; the windows there are shown, none is made
         #[cfg(target_os = "macos")]
@@ -830,7 +938,7 @@ mod tests {
             ready: false,
             docs: Arc::clone(&docs),
             watch,
-            launch: Vec::new(),
+            offers: Vec::new(),
             snapshot: None,
             geometry: Geometry::default(),
         };
@@ -860,6 +968,56 @@ mod tests {
         assert_eq!(files(&shell), vec![name(&held)]);
         shell.accept("w1", offer.offer_id).unwrap();
         assert_eq!(files(&shell), vec![name(&held)]);
+    }
+
+    fn shell_with_one_window(dir: &Path) -> (Shell, String) {
+        let shell = Shell::new(Writer::start(dir.join("data"), |_| {}), false);
+        let label = shell.registry.lock().unwrap().new_label();
+        shell.registry.lock().unwrap().add(&label);
+        let one = OneWindow {
+            ready: false,
+            docs: Arc::new(doc::Documents::new(|_| true)),
+            watch: Arc::new(watch::Watch::new(|_| {})),
+            offers: Vec::new(),
+            snapshot: None,
+            geometry: Geometry::default(),
+        };
+        shell.windows.lock().unwrap().insert(label.clone(), one);
+        (shell, label)
+    }
+
+    #[test]
+    fn an_offer_stays_in_the_window_until_the_window_answers_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("a.podlite");
+        std::fs::write(&file, "=head1 A").unwrap();
+        let (shell, w) = shell_with_one_window(dir.path());
+        let offer = shell.offer(&w, &file, None).unwrap();
+        let id = offer.offer_id;
+        shell.windows.lock().unwrap().get_mut(&w).unwrap().offers.push(offer);
+        // a take whose answer is lost on its way: the next take gets the same offer
+        assert_eq!(shell.take_files(&w).iter().map(|o| o.offer_id).collect::<Vec<_>>(), [id]);
+        assert_eq!(shell.take_files(&w).iter().map(|o| o.offer_id).collect::<Vec<_>>(), [id]);
+        shell.accept(&w, id).unwrap();
+        assert!(shell.take_files(&w).is_empty(), "taken: it leaves");
+        let second = shell.offer(&w, &file, None).unwrap();
+        let id = second.offer_id;
+        shell.windows.lock().unwrap().get_mut(&w).unwrap().offers.push(second);
+        shell.answered(&w, id);
+        assert!(shell.take_files(&w).is_empty(), "turned down: it leaves too");
+    }
+
+    #[test]
+    fn the_starts_window_takes_a_late_file_only_until_its_page_listens() {
+        let dir = tempfile::tempdir().unwrap();
+        let (shell, w) = shell_with_one_window(dir.path());
+        *shell.startup.lock().unwrap() = Some(w.clone());
+        shell.page_ready("w9");
+        assert_eq!(shell.startup.lock().unwrap().as_deref(), Some(w.as_str()), "another window's page changes nothing");
+        assert!(!shell.windows.lock().unwrap()[&w].ready);
+        shell.page_ready(&w);
+        assert_eq!(*shell.startup.lock().unwrap(), None, "its page listens: a late file goes to a new window");
+        assert!(shell.windows.lock().unwrap()[&w].ready, "and a close asks it");
     }
 
     #[test]

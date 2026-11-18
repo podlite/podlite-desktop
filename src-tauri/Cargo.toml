@@ -14,6 +14,8 @@ tauri-build = { version = "2", features = [] }
 tauri = { version = "=2.12.5", features = [] }
 tauri-plugin-opener = "=2.7.3"
 tauri-plugin-dialog = "=2.8.4"
+# one app at a time: a second launch hands its documents to the first; not in the store build
+tauri-plugin-single-instance = "=2.5.5"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 base64 = "0.22"
@@ -52,3 +54,7 @@ red-quit-nowait = []
 red-barrier = []
 # control build for the menu: a window command goes to the window twice
 red-keys-double = []
+# the Mac App Store build: no single-instance plugin
+store = []
+# control build for opening files: the start makes its empty window before the files that came, and sends them to new windows
+red-extra-window = []

@@ -8,6 +8,7 @@ mod quit_hook;
 mod registry;
 mod save;
 mod session;
+mod system_open;
 mod watch;
 mod windows;
 
@@ -146,21 +147,6 @@ pub(crate) struct FilePayload {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) editor_state: Option<serde_json::Value>,
     pub(crate) open_in_preview: bool,
-}
-
-// The first argument that is not a switch (macOS adds -psn_... to a launch from Finder); after -- the next one
-// as it is. A relative path is taken from the folder the shell started in.
-fn launch_path(args: &[String], cwd: &Path) -> Option<PathBuf> {
-    let mut rest = args.iter().skip(1);
-    while let Some(arg) = rest.next() {
-        if arg == "--" {
-            return rest.next().map(|p| cwd.join(p));
-        }
-        if !arg.starts_with('-') {
-            return Some(cwd.join(arg));
-        }
-    }
-    None
 }
 
 const MARKDOWN_EXTENSIONS: [&str; 5] = ["md", "markdown", "mkdn", "mkd", "mdown"];
@@ -424,6 +410,12 @@ fn quit_ready(
     shell.quit_answer(&app, window.label(), attempt, ok, reason.as_deref().unwrap_or(""));
 }
 
+// the page subscribed to every event of the shell
+#[tauri::command]
+fn page_ready(window: WebviewWindow, shell: tauri::State<Arc<windows::Shell>>) {
+    shell.page_ready(window.label());
+}
+
 // the window's answer about closing: yes lets it close
 #[tauri::command]
 fn close_ready(
@@ -679,7 +671,20 @@ fn build_menu(app: &AppHandle, open_in_preview: bool) -> tauri::Result<Menu<taur
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    // one app at a time (except the Mac App Store build): a second launch hands its documents, or a wish to
+    // come to the front, to this one and ends; the plugin goes first, as it asks
+    #[cfg(not(feature = "store"))]
+    let builder = builder.plugin(tauri_plugin_single_instance::init(|app, args, cwd| {
+        let request = system_open::request_of(&args, Path::new(&cwd));
+        let now = app.state::<std::sync::Mutex<system_open::Receiver>>().lock().unwrap().push(request);
+        if now {
+            windows::wake_requests(app);
+        }
+    }));
+    builder
+        // what comes from the system before the start waits here; it is there before any event
+        .manage(std::sync::Mutex::new(system_open::Receiver::default()))
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         // a menu item tells the window it is for (the focused one, else the last focused) the event the interface
@@ -691,9 +696,16 @@ pub fn run() {
             let writer = session::Writer::start(windows::session_dir(app.handle()), windows::log);
             app.manage(Arc::new(windows::Shell::new(writer, session.open_in_preview)));
             app.set_menu(build_menu(app.handle(), session.open_in_preview)?)?;
+            // the documents named on this launch's command line join what macOS may have sent before the start
             let args: Vec<String> = std::env::args().collect();
             let cwd = std::env::current_dir().unwrap_or_default();
-            windows::restore(app.handle(), &session, launch_path(&args, &cwd))?;
+            if let system_open::Request::Paths(paths) = system_open::request_of(&args, &cwd) {
+                app.state::<std::sync::Mutex<system_open::Receiver>>()
+                    .lock()
+                    .unwrap()
+                    .push(system_open::Request::Paths(paths));
+            }
+            windows::restore(app.handle(), &session)?;
             quit_hook::install(app.handle());
             Ok(())
         })
@@ -717,7 +729,8 @@ pub fn run() {
             quit_ready,
             close_ready,
             menu_command,
-            key_commands
+            key_commands,
+            page_ready
         ])
         .build(tauri::generate_context!())
         .expect("error while building the Podlite shell")
@@ -730,6 +743,19 @@ mod tests {
 
     // the window's key handler reaches the shell through these commands; a command left out of the handler list
     // answers «unknown command» and the shortcut does nothing (live on Windows only)
+    // one app at a time: the plugin is the first one, and the store build goes without it
+    #[test]
+    fn the_single_instance_plugin_comes_first_and_not_in_the_store_build() {
+        let source = include_str!("lib.rs");
+        let run = &source[source.find("pub fn run()").unwrap()..];
+        let plugin = run.find("tauri_plugin_single_instance::init").unwrap();
+        let guard = run[..plugin].rfind("#[cfg(not(feature = \"store\"))]").unwrap();
+        assert!(!run[guard..plugin].contains(".plugin(tauri_plugin_"), "the guard is the plugin's own");
+        assert!(plugin < run.find("tauri_plugin_opener::init").unwrap(), "it comes before the other plugins");
+        let list = &source[source.find("generate_handler![").unwrap()..];
+        assert!(list[..list.find("])").unwrap()].contains("page_ready"), "page_ready is registered");
+    }
+
     #[test]
     fn the_key_handler_commands_are_registered() {
         let source = include_str!("lib.rs");
@@ -773,20 +799,6 @@ mod tests {
 
     fn args(list: &[&str]) -> Vec<String> {
         list.iter().map(|s| s.to_string()).collect()
-    }
-
-    #[test]
-    fn the_launch_document_is_the_first_argument_that_is_not_a_switch() {
-        let cwd = Path::new("/work");
-        assert_eq!(launch_path(&args(&["podlite"]), cwd), None);
-        assert_eq!(launch_path(&args(&["podlite", "-psn_0_12345", "a.podlite"]), cwd), Some("/work/a.podlite".into()));
-        assert_eq!(launch_path(&args(&["podlite", "--verbose", "/n/b c.md"]), cwd), Some("/n/b c.md".into()));
-        assert_eq!(launch_path(&args(&["podlite", "--", "-dash.podlite"]), cwd), Some("/work/-dash.podlite".into()));
-        assert_eq!(
-            launch_path(&args(&["podlite", "docs/a.podlite", "b.podlite"]), cwd),
-            Some("/work/docs/a.podlite".into())
-        );
-        assert_eq!(launch_path(&args(&["podlite", "--"]), cwd), None);
     }
 
     #[test]
