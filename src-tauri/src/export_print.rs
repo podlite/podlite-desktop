@@ -304,7 +304,6 @@ fn native_print(
     letter: bool,
     done: impl FnOnce(Result<(), String>) + Send + 'static,
 ) -> Result<(), String> {
-    use gtk::prelude::*;
     use std::cell::RefCell;
     use std::rc::Rc;
     use webkit2gtk::{PrintOperation, PrintOperationExt};
@@ -312,8 +311,8 @@ fn native_print(
     let settings = gtk::PrintSettings::new();
     settings.set_printer("Print to File");
     let uri = gtk::glib::filename_to_uri(out, None).map_err(|e| e.to_string())?;
-    settings.set(&gtk::PRINT_SETTINGS_OUTPUT_URI, Some(uri.as_str()));
-    settings.set(&gtk::PRINT_SETTINGS_OUTPUT_FILE_FORMAT, Some("pdf"));
+    settings.set(gtk::PRINT_SETTINGS_OUTPUT_URI, Some(uri.as_str()));
+    settings.set(gtk::PRINT_SETTINGS_OUTPUT_FILE_FORMAT, Some("pdf"));
     let setup = gtk::PageSetup::new();
     setup.set_paper_size(&gtk::PaperSize::new(Some(if letter { "na_letter" } else { "iso_a4" })));
     setup.set_top_margin(12.7, gtk::Unit::Mm);
