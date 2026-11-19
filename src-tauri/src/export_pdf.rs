@@ -174,9 +174,12 @@ impl Exports {
         Exports { next: AtomicU64::new(1), jobs: Mutex::new(HashMap::new()), refused: Mutex::new(None), root }
     }
 
-    // A record and its folder podlite-export-<pid>-<n>, made only if the name is free.
+    // A record and its folder podlite-export-<pid>-<n>, made only if the name is free. The refusal is held while the
+    // record joins: a quit that goes (close_for) cannot come between the check and the record, so no export starts
+    // outside the records the quit gives up and cleans.
     fn begin(&self) -> Result<JobCell, String> {
-        if let Some(attempt) = *self.refused.lock().unwrap() {
+        let refused = self.refused.lock().unwrap();
+        if let Some(attempt) = *refused {
             return Err(format!("the app is quitting (quit {attempt})"));
         }
         let pid = std::process::id();
@@ -197,6 +200,7 @@ impl Exports {
                         label: format!("export-pdf-{id}"),
                     }));
                     self.jobs.lock().unwrap().insert(id, Arc::clone(&job));
+                    drop(refused);
                     return Ok(job);
                 }
                 Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
@@ -622,6 +626,28 @@ mod tests {
         exports.finish_for_exit(&fake, Duration::ZERO, Duration::ZERO);
         assert_eq!(folders(root.path()), Vec::<String>::new());
         assert_eq!(waiting.lock().unwrap().phase, Phase::Abandoned);
+    }
+
+    #[test]
+    fn a_folder_that_cannot_be_removed_is_cleaned_again_later() {
+        use std::os::unix::fs::PermissionsExt;
+        let (root, _place, exports) = setup();
+        let job = exports.begin().unwrap();
+        let dir = job.lock().unwrap().dir.clone();
+        fs::create_dir(dir.join("held")).unwrap();
+        fs::write(dir.join("held/out.pdf"), b"x").unwrap();
+        // a folder whose files cannot be removed: as a PDF the engine still holds on Windows
+        fs::set_permissions(dir.join("held"), fs::Permissions::from_mode(0o555)).unwrap();
+        abandon(&job);
+        job.lock().unwrap().released = true;
+        let fake = Fake::new(Engine::Prints);
+        exports.cleanup(&fake, &job);
+        assert!(!job.lock().unwrap().cleaned);
+        assert_eq!(exports.active().len(), 1, "the record stays to be cleaned again");
+        fs::set_permissions(dir.join("held"), fs::Permissions::from_mode(0o755)).unwrap();
+        exports.finish_for_exit(&fake, Duration::ZERO, Duration::ZERO);
+        assert_eq!(folders(root.path()), Vec::<String>::new());
+        assert!(exports.active().is_empty());
     }
 
     #[test]
