@@ -327,7 +327,10 @@ impl Exports {
         if !wait_until(limits.ready, limits.step, || printer.ready(job)) {
             return Err("the print page never got ready".into());
         }
-        crate::windows::log(format!("export {id}: ready"));
+        // the control build that prints without the page's word has its «ready» from the page itself (export_print.rs)
+        if !cfg!(feature = "red-pdf-noready") {
+            crate::windows::log(format!("export {id}: ready"));
+        }
         printer.print(job, &out)?;
         if !wait_until(limits.start, limits.step, || job.lock().unwrap().phase != Phase::Waiting) {
             return Err("the print never started".into());
