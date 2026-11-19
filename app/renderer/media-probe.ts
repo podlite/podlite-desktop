@@ -1,8 +1,8 @@
 // A probe build of the acceptance kit (plan D-83) writes what the preview's media do into the page, where the kit reads
 // it through the accessibility tree: each picture's width and the SHA-256 of the bytes it shows, each video's state and
 // time, and the answer to a range request for the big video. It starts each video muted (play, never a jump in time),
-// and a button of its own jumps the big video forward, so the kit can press it and see playing go on from there. Two control builds break it on purpose: a video paused
-// as soon as it plays, a picture read from another file of the same size.
+// and a button of its own jumps the big video forward, so the kit can press it and see playing go on from there. Three control builds break it on purpose: a video paused
+// as soon as it plays, a picture read from another file of the same size, a range asked one byte later than the kit reckons.
 
 const hex = (buffer: ArrayBuffer) => Array.from(new Uint8Array(buffer), b => b.toString(16).padStart(2, '0')).join('')
 const sha256 = async (buffer: ArrayBuffer) => hex(await crypto.subtle.digest('SHA-256', buffer))
@@ -68,7 +68,7 @@ export const startMediaProbe = (red: string | undefined) => {
       )
       if (!range && /big/.test(src)) {
         range = 'asking'
-        fetch(src, { headers: { Range: 'bytes=1000000-1000099' } })
+        fetch(src, { headers: { Range: red === 'range-shift' ? 'bytes=1000001-1000100' : 'bytes=1000000-1000099' } })
           .then(async r => {
             const body = await r.arrayBuffer()
             range = `range status=${r.status} content-range=${r.headers.get('content-range')} length=${
