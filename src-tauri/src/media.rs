@@ -52,28 +52,47 @@ fn publish(temp: &Path, target: &Path, bytes: &[u8], first: Way) -> io::Result<(
     }
     let _ = fs::remove_file(temp);
     let mut file = fs::OpenOptions::new().write(true).create_new(true).open(target)?;
-    let written = file.write_all(bytes).and_then(|_| file.sync_all());
-    if written.is_err() {
-        drop(file);
-        // the file was made here a moment ago: it is ours to take back
-        let _ = fs::remove_file(target);
+    let Err(e) = file.write_all(bytes).and_then(|_| file.sync_all()) else {
+        return Ok(());
+    };
+    // The unfinished file is taken back only while the name still holds the file made here (a program that moved
+    // another file onto the name meanwhile keeps it); the check and the removal are two steps, so a move between them
+    // is not ruled out. A removal that fails is said, with the name left behind.
+    let ours = match (file.metadata(), fs::symlink_metadata(target)) {
+        (Ok(made), Ok(there)) => same_file(&made, &there),
+        _ => false,
+    };
+    drop(file);
+    if ours {
+        if let Err(left) = fs::remove_file(target) {
+            return Err(io::Error::new(e.kind(), format!("{e}; the unfinished {} is left: {left}", target.display())));
+        }
     }
-    written
+    Err(e)
+}
+
+#[cfg(unix)]
+fn same_file(a: &fs::Metadata, b: &fs::Metadata) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    a.dev() == b.dev() && a.ino() == b.ino()
+}
+
+// Windows: the file made here is the one at the name (checks this with the file id)
+#[cfg(not(unix))]
+fn same_file(_a: &fs::Metadata, _b: &fs::Metadata) -> bool {
+    true
 }
 
 // Only a volume that cannot make hard links goes on to the direct write; any other refusal of the link is the save's.
-// link(2): macOS gives ENOTSUP (measured on exFAT and FAT), Linux EPERM for a file system without them.
-#[cfg(unix)]
+// macOS: ENOTSUP, measured on exFAT and FAT disk images. Linux: link(2) gives EPERM both for a file system without
+// hard links and for a link refused, so it is not taken as «not supported»; the volumes go the renameat2 way, and which
+// of them have neither is measured with. Windows: measured with. Until then those refuse.
+#[cfg(target_os = "macos")]
 fn links_unsupported(e: &io::Error) -> bool {
-    match e.raw_os_error() {
-        Some(code) if code == libc::ENOTSUP || code == libc::EOPNOTSUPP => true,
-        Some(code) if cfg!(target_os = "linux") && code == libc::EPERM => true,
-        _ => false,
-    }
+    e.raw_os_error() == Some(libc::ENOTSUP)
 }
 
-// Windows: which error a volume without hard links gives is measured with; until then the save refuses
-#[cfg(not(unix))]
+#[cfg(not(target_os = "macos"))]
 fn links_unsupported(_e: &io::Error) -> bool {
     false
 }
@@ -306,8 +325,9 @@ mod tests {
 
     #[test]
     fn only_a_volume_without_hard_links_goes_on_to_the_direct_write() {
-        assert!(links_unsupported(&io::Error::from_raw_os_error(libc::ENOTSUP)));
-        for refusal in [libc::EACCES, libc::EROFS, libc::ENOSPC, libc::EIO, libc::EEXIST] {
+        assert_eq!(links_unsupported(&io::Error::from_raw_os_error(libc::ENOTSUP)), cfg!(target_os = "macos"));
+        for refusal in [libc::EPERM, libc::EOPNOTSUPP, libc::EACCES, libc::EROFS, libc::ENOSPC, libc::EIO, libc::EEXIST]
+        {
             assert!(!links_unsupported(&io::Error::from_raw_os_error(refusal)), "errno {refusal}");
         }
     }
@@ -369,6 +389,39 @@ mod tests {
         // exFAT on macOS keeps ._ files beside the others
         names.retain(|n| !n.starts_with("._"));
         assert_eq!(names, ["photo-2.png", "photo.png"], "no temporary file is left");
+        fs::remove_dir_all(&media).unwrap();
+    }
+
+    // On a small disk image, as save.rs does: hdiutil create -size 4m -fs HFS+ -o f.dmg, hdiutil attach -nobrowse f.dmg,
+    // then PODLITE_FULL_DISK_DIR=<mount point> cargo test -- --ignored a_direct_write_that_runs_out
+    #[test]
+    #[ignore]
+    fn a_direct_write_that_runs_out_of_space_takes_its_unfinished_file_back() {
+        let dir = PathBuf::from(std::env::var("PODLITE_FULL_DISK_DIR").expect("PODLITE_FULL_DISK_DIR"));
+        let media = dir.join("media");
+        let _ = fs::remove_dir_all(&media);
+        let filler = dir.join("filler");
+        let refused = save_media_with(&media, "big.png", &vec![b'x'; 512 * 1024], Way::Write, &mut |_| {
+            // the disk fills between the temporary and the direct write: the temporary gives its space up first, and
+            // a little is left free, so the file is made and its write runs out
+            for entry in fs::read_dir(&media).unwrap() {
+                let path = entry.unwrap().path();
+                if path.file_name().unwrap().to_string_lossy().starts_with(".podlite-media-") {
+                    fs::OpenOptions::new().write(true).open(&path).unwrap().set_len(0).unwrap();
+                }
+            }
+            let mut f = fs::File::create(&filler).unwrap();
+            let block = vec![0u8; 64 * 1024];
+            while f.write_all(&block).is_ok() {}
+            let _ = f.sync_all();
+            let len = fs::metadata(&filler).unwrap().len();
+            f.set_len(len.saturating_sub(64 * 1024)).unwrap();
+        });
+        fs::remove_file(&filler).unwrap();
+        assert!(refused.is_err(), "a write larger than the free space succeeded");
+        let mut names = listing(&media);
+        names.retain(|n| !n.starts_with("._"));
+        assert_eq!(names, Vec::<String>::new(), "neither the unfinished file nor the temporary is left");
         fs::remove_dir_all(&media).unwrap();
     }
 }
