@@ -51,7 +51,9 @@ fn publish(temp: &Path, target: &Path, bytes: &[u8], first: Way) -> io::Result<(
         }
     }
     // the temporary goes before the direct write; one that will not go stops the save rather than stay behind it
-    if let Err(stuck) = fs::remove_file(temp) {
+    if let Err(stuck) =
+        fs::remove_file(temp).or_else(|e| if e.kind() == io::ErrorKind::NotFound { Ok(()) } else { Err(e) })
+    {
         return Err(io::Error::new(stuck.kind(), format!("the temporary {} is left: {stuck}", temp.display())));
     }
     let mut file = fs::OpenOptions::new().write(true).create_new(true).open(target)?;
@@ -338,6 +340,23 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_temporary_already_gone_does_not_stop_the_direct_write() {
+        let dir = tempfile::tempdir().unwrap();
+        let media = dir.path().join("media");
+        let name = save_media_with(&media, "shot.png", b"bytes", Way::Write, &mut |_| {
+            // another program cleaned the folder of the temporary
+            for entry in fs::read_dir(&media).unwrap() {
+                fs::remove_file(entry.unwrap().path()).unwrap();
+            }
+        })
+        .unwrap();
+        assert_eq!(name, "shot.png");
+        assert_eq!(fs::read(media.join("shot.png")).unwrap(), b"bytes");
+    }
+
+    // chflags is macOS's
+    #[cfg(target_os = "macos")]
     #[test]
     fn a_temporary_that_will_not_go_stops_the_direct_write() {
         use std::process::Command;
