@@ -52,6 +52,8 @@ export const startMediaProbe = (red: string | undefined) => {
       if (!started.has(video)) {
         started.add(video)
         video.muted = true
+        // looped, so a short video still plays when the kit looks
+        video.loop = true
         video.play().catch(() => {})
       }
       if (red === 'video-frozen' && !frozen.has(video)) {
