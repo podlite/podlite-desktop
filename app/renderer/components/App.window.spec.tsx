@@ -166,6 +166,26 @@ describe('the window export', () => {
     }
   })
 
+  it('an export after one that failed goes through', async () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const showMessageBox = vi.fn(() => Promise.resolve({ response: 0 }))
+    const writeTextFile = vi.fn()
+    writeTextFile.mockReturnValueOnce(Promise.reject(new Error('EACCES'))).mockReturnValueOnce(Promise.resolve())
+    const w = await mountWindow({ showSaveDialog: chosen('/out/doc.html'), showMessageBox, writeTextFile })
+    try {
+      await w.send('exportHtml', {})
+      await drain(() => showMessageBox.mock.calls.length > 0)
+      await w.send('exportHtml', {})
+      await drain(() => writeTextFile.mock.calls.length > 1)
+      await settle()
+      expect(writeTextFile).toHaveBeenCalledTimes(2)
+      expect(showMessageBox).toHaveBeenCalledTimes(1)
+    } finally {
+      w.unmount()
+      error.mockRestore()
+    }
+  })
+
   it.each(['exportHtml', 'exportPdf'])('%s cancelled in its dialog writes nothing and says nothing', async channel => {
     const showMessageBox = vi.fn(() => Promise.resolve({ response: 0 }))
     const writeTextFile = vi.fn(() => Promise.resolve())
