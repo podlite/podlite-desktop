@@ -9,12 +9,18 @@ export interface ImageResolver {
   pending: () => number
 }
 
-export const makeImageResolver = (read: (path: string) => Promise<string | null>): ImageResolver => {
+// video, when given, turns a local video's address into one the page can play (the preview: the asset protocol);
+//); without it a video keeps its address (the export)
+export const makeImageResolver = (
+  read: (path: string) => Promise<string | null>,
+  video?: (src: string) => string,
+): ImageResolver => {
   // the picture asks once while rendering and once more in an effect: one read serves both
   const asked = new Map<string, Promise<string>>()
   const open = new Set<Promise<string>>()
   const imageSrc = (src: string, baseDir?: string): string | Promise<string> => {
-    if (!src.startsWith('file://') || /(mp4|mov)$/.test(src)) return src
+    if (/(mp4|mov)$/.test(src)) return video && src.startsWith('file://') ? video(src) : src
+    if (!src.startsWith('file://')) return src
     const key = `${src}\u0000${baseDir ?? ''}`
     const known = asked.get(key)
     if (known) return known

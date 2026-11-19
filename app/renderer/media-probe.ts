@@ -1,0 +1,58 @@
+// A probe build of the acceptance kit writes what the preview's media do into the page, where the kit reads
+// it through the accessibility tree: each picture's width and the SHA-256 of the bytes it shows, each video's state and
+// time, and the answer to a range request for the big video. Two control builds break it on purpose: a video paused
+// as soon as it plays, a picture read from another file of the same size.
+
+const hex = (buffer: ArrayBuffer) => Array.from(new Uint8Array(buffer), b => b.toString(16).padStart(2, '0')).join('')
+const sha256 = async (buffer: ArrayBuffer) => hex(await crypto.subtle.digest('SHA-256', buffer))
+const nameOf = (src: string) => decodeURIComponent(src.split(/[/\\]|%2F|%5C/i).pop() || src).replace(/\?.*$/, '')
+
+export const startMediaProbe = (red: string | undefined) => {
+  const told = document.body.appendChild(document.createElement('div'))
+  told.style.cssText = 'position:fixed;left:4px;bottom:4px;font-size:9px;opacity:.6;white-space:pre;z-index:9999'
+  const digests = new Map<string, string>()
+  let range = ''
+  const frozen = new WeakSet<HTMLVideoElement>()
+  const tick = async () => {
+    const lines: string[] = []
+    for (const img of Array.from(document.querySelectorAll('img'))) {
+      if (!img.src.startsWith('data:')) continue
+      if (!digests.has(img.src)) {
+        digests.set(img.src, '')
+        fetch(img.src)
+          .then(r => r.arrayBuffer())
+          .then(sha256)
+          .then(d => digests.set(img.src, d))
+          .catch(() => digests.set(img.src, 'error'))
+      }
+      lines.push(`img w=${img.naturalWidth} sha=${digests.get(img.src)} alt=${img.alt}`)
+    }
+    for (const video of Array.from(document.querySelectorAll('video'))) {
+      const src = video.currentSrc || video.querySelector('source')?.src || ''
+      if (red === 'video-frozen' && !frozen.has(video)) {
+        frozen.add(video)
+        video.addEventListener('play', () => video.pause())
+      }
+      const end = (r: TimeRanges) => (r.length ? r.end(r.length - 1).toFixed(1) : '0')
+      lines.push(
+        `video ${nameOf(src)} rs=${video.readyState} t=${video.currentTime.toFixed(2)} seekable=${end(
+          video.seekable,
+        )} buffered=${end(video.buffered)}`,
+      )
+      if (!range && /big/.test(src)) {
+        range = 'asking'
+        fetch(src, { headers: { Range: 'bytes=1000000-1000099' } })
+          .then(async r => {
+            const body = await r.arrayBuffer()
+            range = `range status=${r.status} content-range=${r.headers.get('content-range')} length=${
+              body.byteLength
+            } sha=${await sha256(body)}`
+          })
+          .catch(e => (range = `range error ${e}`))
+      }
+    }
+    if (range && range !== 'asking') lines.push(range)
+    told.textContent = lines.join('\n') || 'media-probe'
+  }
+  setInterval(tick, 500)
+}

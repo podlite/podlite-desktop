@@ -287,10 +287,12 @@ const MIME_TO_EXT: Record<string, string> = {
 
 const pad = (n: number) => String(n).padStart(2, '0')
 
-// returns the path to put in the document, relative to it, or null when nothing was saved
+// Returns the path to put in the document, relative to it, or null when nothing was saved. The shell writes the file
+// into media/ under a name not taken and gives back the name it used; a dropped picture that already lies in
+// media/ is linked without a copy — by its path where the platform knows it, else found by its name and bytes.
 export const saveAsset = async (
   paths: Paths,
-  shell: Pick<Platform, 'showMessageBox' | 'pathForFile' | 'exists' | 'makeDir' | 'writeBinaryFile'>,
+  shell: Pick<Platform, 'showMessageBox' | 'pathForFile' | 'saveMedia' | 'findInMedia'>,
   file: File,
   source: 'paste' | 'drop',
   docPath: string,
@@ -307,15 +309,17 @@ export const saveAsset = async (
     return null
   }
   const mediaDir = paths.join(paths.dirname(docPath), 'media')
+  const inMedia = (path: string) => paths.join('media', paths.relative(paths.resolve(mediaDir), paths.resolve(path)))
+  const bytes = new Uint8Array(await file.arrayBuffer())
 
   if (source === 'drop') {
     const existingPath = shell.pathForFile(file)
-    if (existingPath && paths.isInside(mediaDir, existingPath)) {
-      return paths.join('media', paths.relative(paths.resolve(mediaDir), paths.resolve(existingPath)))
+    if (existingPath && paths.isInside(mediaDir, existingPath)) return inMedia(existingPath)
+    if (!existingPath) {
+      const found = await shell.findInMedia(mediaDir, file.name, bytes).catch(() => null)
+      if (found) return inMedia(found)
     }
   }
-
-  await shell.makeDir(mediaDir)
 
   let filename: string
   if (source === 'paste') {
@@ -326,17 +330,19 @@ export const saveAsset = async (
   } else {
     const baseName = file.name || 'image'
     const dot = baseName.lastIndexOf('.')
-    const stemName = dot > 0 ? baseName.slice(0, dot) : baseName
-    const ext = dot > 0 ? baseName.slice(dot + 1) : MIME_TO_EXT[file.type] || 'bin'
-    let candidate = `${stemName}.${ext}`
-    let n = 2
-    while (await shell.exists(paths.join(mediaDir, candidate))) {
-      candidate = `${stemName}-${n}.${ext}`
-      n++
-    }
-    filename = candidate
+    filename = dot > 0 ? baseName : `${baseName}.${MIME_TO_EXT[file.type] || 'bin'}`
   }
 
-  await shell.writeBinaryFile(paths.join(mediaDir, filename), new Uint8Array(await file.arrayBuffer()))
-  return paths.join('media', filename)
+  try {
+    return paths.join('media', await shell.saveMedia(mediaDir, filename, bytes))
+  } catch (error) {
+    // the picture is not saved: no link to it goes into the document, and the other dropped files go on
+    await shell.showMessageBox({
+      type: 'error',
+      message: `Cannot save ${filename}`,
+      detail: String(error instanceof Error ? error.message : error),
+      buttons: ['OK'],
+    })
+    return null
+  }
 }

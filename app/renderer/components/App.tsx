@@ -36,6 +36,7 @@ import { DocumentSession, makeDocumentSession } from '../document-session'
 import { EditorSnapshot, makeSnapshotSender } from '../session-snapshot'
 import { windowTitle } from '../title'
 import { listenForShortcuts } from '../menu-keys'
+import { startMediaProbe } from '../media-probe'
 import { EditorView } from '@codemirror/view'
 import { StateEffect } from '@codemirror/state'
 import { DiskChange } from '../../platform/types'
@@ -68,7 +69,9 @@ type IncludeReader = (path: string, baseDir?: string) => string | null | undefin
 type ExpandPaths = (pattern: string, baseDir?: string) => string[] | undefined
 
 // a local picture is read by the shell into a data URL
-const readMedia = (path: string): Promise<string | null> => getPlatform().readMediaAsDataUrl(path)
+// a control build of the acceptance kit reads another file of the same size instead (media-probe.ts)
+const readMedia = (path: string): Promise<string | null> =>
+  getPlatform().readMediaAsDataUrl(import.meta.env.VITE_PODLITE_RED === 'picture-swap' ? `${path}.swap` : path)
 
 const MARKDOWN_EXTENSIONS = ['.md', '.markdown', '.mkdn', '.mkd', '.mdown']
 
@@ -527,6 +530,11 @@ const App = () => {
     }
   }, [])
 
+  // the probe build of the acceptance kit writes what the preview's media do into the page
+  useEffect(() => {
+    if (import.meta.env.VITE_PODLITE_MEDIA_PROBE) startMediaProbe(import.meta.env.VITE_PODLITE_RED)
+  }, [])
+
   // A control build of the acceptance kit turns spell checking on in the editor's field, to show that the engine
   // underlines once the field lets it; it also writes what the field says into the page, where the kit
   // reads it. The app keeps the editor's own setting (off), as 0.9.0 did.
@@ -757,7 +765,9 @@ const App = () => {
 
   // one resolver per document: the pictures keep their resolver between edits, so they are not read
   // again and do not blink on every key
-  const previewImages = React.useMemo(() => makeImageResolver(readMedia), [filePath])
+  const previewImages = React.useMemo(() => makeImageResolver(readMedia, src => getPlatform().mediaUrl(src)), [
+    filePath,
+  ])
   // a new converter after every include answer: the editor draws the preview again when its converter changes
   const onConvertSourceComponent = React.useCallback(
     (text: string) => {

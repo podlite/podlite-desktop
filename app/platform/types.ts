@@ -69,6 +69,12 @@ export type Platform = {
   showSaveDialog(options: SaveDialogOptions): Promise<{ canceled: boolean; filePath?: string }>
   htmlToPdf(html: string, options: PdfOptions): Promise<Uint8Array>
   readMediaAsDataUrl(path: string): Promise<string | null>
+  // the address the preview plays a local video from (file:// with the raw path in, the asset protocol out)
+  mediaUrl(fileUrl: string): string
+  // writes a picture into media/ under a name not taken; gives back the name used
+  saveMedia(dir: string, name: string, bytes: Uint8Array): Promise<string>
+  // the path of a file in media/ (any depth) with this name and these bytes, or null
+  findInMedia(dir: string, name: string, bytes: Uint8Array): Promise<string | null>
   homeDir(): string
   cwd(): string
   driveCwd(drive: string): string | undefined

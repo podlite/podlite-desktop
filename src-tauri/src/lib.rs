@@ -3,6 +3,7 @@
 // export come later.
 mod doc;
 mod exit;
+mod media;
 mod menu_spec;
 mod quit_hook;
 mod registry;
@@ -100,8 +101,9 @@ pub(crate) fn build_window(app: &AppHandle, label: &str) -> tauri::Result<Webvie
     let dev_url = if tauri::is_dev() { app.config().build.dev_url.clone() } else { None };
     let builder =
         WebviewWindowBuilder::new(app, label, WebviewUrl::default()).title("podlite").inner_size(1100.0, 800.0);
-    // probe build for: the page gets the HTML drop itself, the native drop handler is off
-    let builder = if cfg!(feature = "html-drop") { builder.disable_drag_drop_handler() } else { builder };
+    // the page takes drops itself: the native handler would swallow a drag of text inside the editor
+    // (measured in the macOS VM), and the editor's own drop handling stores pictures in media/
+    let builder = builder.disable_drag_drop_handler();
     let handle = app.clone();
     let builder = if cfg!(feature = "red-nav") {
         builder
@@ -410,6 +412,23 @@ fn quit_ready(
     reason: Option<String>,
 ) {
     shell.quit_answer(&app, window.label(), attempt, ok, reason.as_deref().unwrap_or(""));
+}
+
+// a picture pasted or dropped into the document: written into its media/ folder; the name it got comes back
+#[tauri::command]
+fn save_media(dir: String, name: String, bytes: Vec<u8>) -> Result<String, String> {
+    media::save_media(Path::new(&dir), &name, &bytes).map_err(|e| e.to_string())
+}
+
+// a dropped picture already in media/ (by name and bytes): its path, or none
+#[tauri::command]
+fn find_in_media(dir: String, name: String, bytes: Vec<u8>) -> Result<Option<String>, String> {
+    if cfg!(feature = "red-media-copy") {
+        return Ok(None);
+    }
+    media::find_in_media(Path::new(&dir), &name, &bytes)
+        .map(|found| found.map(|p| p.to_string_lossy().into_owned()))
+        .map_err(|e| e.to_string())
 }
 
 // the page subscribed to every event of the shell
@@ -734,7 +753,9 @@ pub fn run() {
             close_ready,
             menu_command,
             key_commands,
-            page_ready
+            page_ready,
+            save_media,
+            find_in_media
         ])
         .build(tauri::generate_context!())
         .expect("error while building the Podlite shell")
