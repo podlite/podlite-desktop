@@ -56,12 +56,12 @@ impl Printer for Arc<TauriPrinter> {
             .title("Export")
             .inner_size(800.0, 1000.0)
             .initialization_script(PRINT_READY_SCRIPT);
-        // the kind of window is picked by the measurement of plan D-84 (Р3); a control build that takes the focus
-        // needs a window that can have it
-        if cfg!(feature = "red-print-steal") {
-        } else if cfg!(feature = "print-hidden") {
+        // Shown off screen, never taking the keys: picked by the measurement of plan D-84 (Р3, 20.11.2026) — a hidden
+        // window never got ready (no frames run in it), a visible one took the typed text. The other two kinds stay
+        // as builds for that measurement; a control build that takes the focus needs a window that can have it.
+        if cfg!(feature = "print-hidden") {
             builder = builder.visible(false);
-        } else if cfg!(feature = "print-unfocused") {
+        } else if !cfg!(feature = "print-visible") && !cfg!(feature = "red-print-steal") {
             builder = builder.focused(false).focusable(false).position(-20000.0, -20000.0);
         }
         let window = builder.build().map_err(|e| format!("no print window: {e}"))?;
