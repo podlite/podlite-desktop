@@ -48,4 +48,16 @@ describe('makeImageResolver with no main process', () => {
     expect(await images.imageSrc('file:///docs/a.png')).toBe('file:///docs/a.png')
     expect(images.pending()).toBe(0)
   })
+
+  it('a local video goes to the address the preview plays it from; a picture does not', async () => {
+    const read = vi.fn(() => Promise.resolve('data:image/png;base64,AAA'))
+    const video = vi.fn((src: string) => `asset://localhost/${encodeURIComponent(src.slice(7))}`)
+    const images = makeImageResolver(read, video)
+    expect(images.imageSrc('file:///n/My Film 100%20.mp4')).toBe('asset://localhost/%2Fn%2FMy%20Film%20100%2520.mp4')
+    expect(images.imageSrc('https://x.org/a.mov')).toBe('https://x.org/a.mov')
+    expect(await images.imageSrc('file:///n/a.png')).toBe('data:image/png;base64,AAA')
+    expect(video).toHaveBeenCalledTimes(1)
+    // without the video address (the export) a video keeps its own
+    expect(makeImageResolver(read).imageSrc('file:///n/a.mp4')).toBe('file:///n/a.mp4')
+  })
 })

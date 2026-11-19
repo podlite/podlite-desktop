@@ -652,68 +652,66 @@ describe('the include store: watching before reading', () => {
 
 describe('saving a pasted or dropped image', () => {
   const now = new Date(2026, 10, 11, 9, 5, 7)
-  it('writes only after the folder is made, and gives the path only after the write', async () => {
-    const files = memoryFiles({})
-    const made = deferred<void>()
-    const wrote = deferred<void>()
-    const order: string[] = []
-    files.makeDir = (p: string) => {
-      order.push(`make ${p}`)
-      return made.promise
-    }
-    files.writeBinaryFile = (p: string) => {
-      order.push(`write ${p}`)
-      return wrote.promise
-    }
-    let saved: string | null | undefined
-    const saving = saveAsset(posix, files, imageFile('a.png'), 'paste', '/notes/a.podlite', now).then(p => (saved = p))
-    await settle()
-    expect(order).toEqual(['make /notes/media'])
-    made.resolve()
-    await settle()
-    expect(order).toEqual(['make /notes/media', 'write /notes/media/2026-11-11-090507-screenshot.png'])
-    expect(saved).toBeUndefined()
-    wrote.resolve()
-    await saving
-    expect(saved).toBe('media/2026-11-11-090507-screenshot.png')
+  // the shell's two commands: saveMedia answers with the name it used, findInMedia with what it found
+  const shell = (answers: { saved?: string; found?: string | null; refuse?: string } = {}) => ({
+    showMessageBox: vi.fn(() => Promise.resolve({ response: 0 })),
+    pathForFile: (_file: File): string | undefined => undefined,
+    saveMedia: vi.fn((_dir: string, name: string) =>
+      answers.refuse ? Promise.reject(new Error(answers.refuse)) : Promise.resolve(answers.saved ?? name),
+    ),
+    findInMedia: vi.fn(() => Promise.resolve(answers.found ?? null)),
   })
-  it('a refused write is a refusal, not a saved path', async () => {
-    const files = memoryFiles({})
-    files.writeBinaryFile = () => Promise.reject(new Error('EACCES'))
-    await expect(saveAsset(posix, files, imageFile('a.png'), 'paste', '/notes/a.podlite', now)).rejects.toThrow(
-      'EACCES',
+
+  it('a pasted picture is named by the time and the document gets the name the shell used', async () => {
+    const s = shell({ saved: '2026-11-11-090507-screenshot-2.png' })
+    expect(await saveAsset(posix, s, imageFile('', 'image/png'), 'paste', '/notes/a.podlite', now)).toBe(
+      'media/2026-11-11-090507-screenshot-2.png',
     )
-  })
-  it('looks for a free name by asking the shell, one name after the other', async () => {
-    const files = memoryFiles({ '/notes/media/photo.png': '', '/notes/media/photo-2.png': '' })
-    expect(await saveAsset(posix, files, imageFile('photo.png'), 'drop', '/notes/a.podlite', now)).toBe(
-      'media/photo-3.png',
+    expect(s.saveMedia).toHaveBeenCalledWith(
+      '/notes/media',
+      '2026-11-11-090507-screenshot.png',
+      new Uint8Array([1, 2, 3]),
     )
+    expect(s.findInMedia).not.toHaveBeenCalled()
   })
-  it('asks to save the document first when it has no path', async () => {
-    const files = memoryFiles({})
-    expect(await saveAsset(posix, files, imageFile('a.png'), 'paste', '', now)).toBeNull()
-    expect(files.showMessageBox).toHaveBeenCalledTimes(1)
-    expect(files.written.size).toBe(0)
-  })
-  it('names a pasted image by the time', async () => {
-    const files = memoryFiles({})
-    expect(await saveAsset(posix, files, imageFile('', 'image/jpeg'), 'paste', '/notes/a.podlite', now)).toBe(
+
+  it('a jpeg is named by its type', async () => {
+    const s = shell()
+    expect(await saveAsset(posix, s, imageFile('', 'image/jpeg'), 'paste', '/notes/a.podlite', now)).toBe(
       'media/2026-11-11-090507-screenshot.jpg',
     )
-    expect(Array.from(files.written.keys())).toEqual(['/notes/media/2026-11-11-090507-screenshot.jpg'])
-    expect(files.dirs.has('/notes/media')).toBe(true)
   })
-  it('keeps a dropped file name and avoids a taken one', async () => {
-    const files = memoryFiles({ '/notes/media/photo.png': '' })
-    expect(await saveAsset(posix, files, imageFile('photo.png'), 'drop', '/notes/a.podlite', now)).toBe(
-      'media/photo-2.png',
-    )
+
+  it('a dropped picture keeps its name; the answer photo-2.png is the one written into the document', async () => {
+    const s = shell({ saved: 'photo-2.png' })
+    expect(await saveAsset(posix, s, imageFile('photo.png'), 'drop', '/notes/a.podlite', now)).toBe('media/photo-2.png')
+    expect(s.findInMedia).toHaveBeenCalledWith('/notes/media', 'photo.png', new Uint8Array([1, 2, 3]))
   })
-  it('links a dropped file that already lies in media without copying it', async () => {
-    const files = memoryFiles({})
-    files.pathForFile = () => '/notes/media/old.png'
-    expect(await saveAsset(posix, files, imageFile('old.png'), 'drop', '/notes/a.podlite', now)).toBe('media/old.png')
-    expect(files.written.size).toBe(0)
+
+  it('a dropped picture already in media is linked where the shell found it, deeper too, without a write', async () => {
+    const s = shell({ found: '/notes/media/sub/old.png' })
+    expect(await saveAsset(posix, s, imageFile('old.png'), 'drop', '/notes/a.podlite', now)).toBe('media/sub/old.png')
+    expect(s.saveMedia).not.toHaveBeenCalled()
+  })
+
+  it('a dropped picture with a path in media is linked by its path (Electron)', async () => {
+    const s = { ...shell(), pathForFile: () => '/notes/media/old.png' }
+    expect(await saveAsset(posix, s, imageFile('old.png'), 'drop', '/notes/a.podlite', now)).toBe('media/old.png')
+    expect(s.findInMedia).not.toHaveBeenCalled()
+    expect(s.saveMedia).not.toHaveBeenCalled()
+  })
+
+  it('a write the shell refuses: a message with the name, no link, no throw (the next file goes on)', async () => {
+    const s = shell({ refuse: 'EACCES' })
+    expect(await saveAsset(posix, s, imageFile('photo.png'), 'drop', '/notes/a.podlite', now)).toBeNull()
+    expect(s.showMessageBox).toHaveBeenCalledWith(expect.objectContaining({ message: 'Cannot save photo.png' }))
+  })
+
+  it('asks to save the document first when it has no path, before anything touches media', async () => {
+    const s = shell()
+    expect(await saveAsset(posix, s, imageFile('a.png'), 'paste', '', now)).toBeNull()
+    expect(s.showMessageBox).toHaveBeenCalledWith(expect.objectContaining({ message: 'Save the file first' }))
+    expect(s.saveMedia).not.toHaveBeenCalled()
+    expect(s.findInMedia).not.toHaveBeenCalled()
   })
 })

@@ -13,6 +13,7 @@ const fakeTauri = (answers: Record<string, unknown> = {}) => {
   const unlistened: string[] = []
   const pending: Array<() => void> = []
   const api: TauriApi = {
+    convertFileSrc: (path: string) => `asset://localhost/${encodeURIComponent(path)}`,
     invoke: vi.fn((command: string) =>
       command in answers ? Promise.resolve(answers[command]) : Promise.reject(new Error(`no ${command}`)),
     ) as TauriApi['invoke'],
@@ -367,6 +368,26 @@ describe('the Tauri platform layer', () => {
   it('a watch the shell refuses is rejected', async () => {
     const platform = createTauriPlatform(fakeTauri().api, start)
     await expect(platform.watchIncludes(2, [])).rejects.toThrow('no watch_includes')
+  })
+
+  it('a video address keeps its raw path: nothing is URI-decoded before the asset protocol', () => {
+    const t = fakeTauri()
+    const seen: string[] = []
+    const platform = createTauriPlatform(
+      { ...t.api, convertFileSrc: (p: string) => (seen.push(p), `asset:${p}`) },
+      start,
+    )
+    expect(platform.mediaUrl('file:///n/a b é 100% x%20y.mp4')).toBe('asset:/n/a b é 100% x%20y.mp4')
+    expect(seen).toEqual(['/n/a b é 100% x%20y.mp4'])
+    expect(platform.mediaUrl('https://x.org/a.mp4')).toBe('https://x.org/a.mp4')
+  })
+
+  it('a picture is saved and found in media through the shell commands, its bytes as a list', async () => {
+    const t = fakeTauri({ save_media: 'p-2.png', find_in_media: null })
+    const platform = createTauriPlatform(t.api, start)
+    expect(await platform.saveMedia('/n/media', 'p.png', new Uint8Array([7, 8]))).toBe('p-2.png')
+    expect(t.api.invoke).toHaveBeenCalledWith('save_media', { dir: '/n/media', name: 'p.png', bytes: [7, 8] })
+    expect(await platform.findInMedia('/n/media', 'p.png', new Uint8Array([7]))).toBeNull()
   })
 
   it('the answers that need no shell', async () => {

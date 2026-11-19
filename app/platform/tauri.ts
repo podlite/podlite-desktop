@@ -5,6 +5,8 @@ import { setPlatform } from '../renderer/platform'
 export type TauriApi = {
   invoke: <T>(command: string, args?: Record<string, unknown>) => Promise<T>
   listen: <T>(event: string, handler: (event: { payload: T }) => void) => Promise<() => void>
+  // a local path as an address of the asset protocol (@tauri-apps/api/core)
+  convertFileSrc: (path: string) => string
 }
 
 // what the shell tells once at start, so the platform can answer the interface synchronously
@@ -174,6 +176,13 @@ export const createTauriPlatform = (api: TauriApi, start: TauriStart): Platform 
       api
         .invoke<string | null>('read_media_as_data_url', { path })
         .catch(() => null),
+    // the internal file:// address carries the raw path: the prefix goes, nothing is URI-decoded (a literal % or %20 in
+    // a name stays what it is), then the asset protocol; any other address is left as it is
+    mediaUrl: fileUrl =>
+      fileUrl.startsWith('file://') ? api.convertFileSrc(fileUrl.slice('file://'.length)) : fileUrl,
+    saveMedia: (dir, name, bytes) => api.invoke<string>('save_media', { dir, name, bytes: Array.from(bytes) }),
+    findInMedia: (dir, name, bytes) =>
+      api.invoke<string | null>('find_in_media', { dir, name, bytes: Array.from(bytes) }),
     homeDir: () => start.homeDir,
     cwd: () => start.cwd,
     driveCwd: () => undefined,
@@ -200,12 +209,12 @@ export const startTauriPlatform = async (api?: TauriApi): Promise<void> => {
     api ??
     (await (async () => {
       // events are heard by this window only: the shell sends each to the window it is for
-      const [{ invoke }, { getCurrentWebviewWindow }] = await Promise.all([
+      const [{ invoke, convertFileSrc }, { getCurrentWebviewWindow }] = await Promise.all([
         import('@tauri-apps/api/core'),
         import('@tauri-apps/api/webviewWindow'),
       ])
       const window = getCurrentWebviewWindow()
-      return { invoke, listen: (event, handler) => window.listen(event, handler) } as TauriApi
+      return { invoke, convertFileSrc, listen: (event, handler) => window.listen(event, handler) } as TauriApi
     })())
   const [homeDir, cwd] = await Promise.all([tauri.invoke<string>('home_dir'), tauri.invoke<string>('cwd')])
   setPlatform(createTauriPlatform(tauri, { homeDir, cwd, pathKind: pathKindOf(navigator.userAgent) }))
