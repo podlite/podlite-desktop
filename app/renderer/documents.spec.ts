@@ -653,13 +653,15 @@ describe('the include store: watching before reading', () => {
 describe('saving a pasted or dropped image', () => {
   const now = new Date(2026, 10, 11, 9, 5, 7)
   // the shell's two commands: saveMedia answers with the name it used, findInMedia with what it found
-  const shell = (answers: { saved?: string; found?: string | null; refuse?: string } = {}) => ({
+  const shell = (answers: { saved?: string; found?: string | null; refuse?: string; unsearchable?: string } = {}) => ({
     showMessageBox: vi.fn(() => Promise.resolve({ response: 0 })),
     pathForFile: (_file: File): string | undefined => undefined,
     saveMedia: vi.fn((_dir: string, name: string) =>
       answers.refuse ? Promise.reject(new Error(answers.refuse)) : Promise.resolve(answers.saved ?? name),
     ),
-    findInMedia: vi.fn(() => Promise.resolve(answers.found ?? null)),
+    findInMedia: vi.fn(() =>
+      answers.unsearchable ? Promise.reject(new Error(answers.unsearchable)) : Promise.resolve(answers.found ?? null),
+    ),
   })
 
   it('a pasted picture is named by the time and the document gets the name the shell used', async () => {
@@ -705,6 +707,19 @@ describe('saving a pasted or dropped image', () => {
     const s = shell({ refuse: 'EACCES' })
     expect(await saveAsset(posix, s, imageFile('photo.png'), 'drop', '/notes/a.podlite', now)).toBeNull()
     expect(s.showMessageBox).toHaveBeenCalledWith(expect.objectContaining({ message: 'Cannot save photo.png' }))
+  })
+
+  it('a media folder that cannot be searched: a message, no copy, no link (the next file goes on)', async () => {
+    const s = shell({ unsearchable: 'EACCES: media/locked' })
+    expect(await saveAsset(posix, s, imageFile('photo.png'), 'drop', '/notes/a.podlite', now)).toBeNull()
+    expect(s.saveMedia).not.toHaveBeenCalled()
+    expect(s.showMessageBox).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: 'error',
+        message: 'Cannot add photo.png',
+        detail: expect.stringContaining('EACCES'),
+      }),
+    )
   })
 
   it('asks to save the document first when it has no path, before anything touches media', async () => {

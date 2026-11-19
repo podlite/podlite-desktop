@@ -316,7 +316,19 @@ export const saveAsset = async (
     const existingPath = shell.pathForFile(file)
     if (existingPath && paths.isInside(mediaDir, existingPath)) return inMedia(existingPath)
     if (!existingPath) {
-      const found = await shell.findInMedia(mediaDir, file.name, bytes).catch(() => null)
+      let found: string | null
+      try {
+        found = await shell.findInMedia(mediaDir, file.name, bytes)
+      } catch (error) {
+        // media/ could not be searched: a copy might double a picture already there, so this one is left out
+        await shell.showMessageBox({
+          type: 'error',
+          message: `Cannot add ${file.name}`,
+          detail: `The media folder could not be searched: ${String(error instanceof Error ? error.message : error)}`,
+          buttons: ['OK'],
+        })
+        return null
+      }
       if (found) return inMedia(found)
     }
   }
