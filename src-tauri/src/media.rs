@@ -42,6 +42,10 @@ fn publish(temp: &Path, target: &Path, bytes: &[u8], first: Way) -> io::Result<(
                 let _ = fs::remove_file(temp);
                 return Err(e);
             }
+            Err(e) if !links_unsupported(&e) => {
+                let _ = fs::remove_file(temp);
+                return Err(e);
+            }
             // a volume without hard links: the bytes are written at the place
             Err(_) => {}
         }
@@ -55,6 +59,23 @@ fn publish(temp: &Path, target: &Path, bytes: &[u8], first: Way) -> io::Result<(
         let _ = fs::remove_file(target);
     }
     written
+}
+
+// Only a volume that cannot make hard links goes on to the direct write; any other refusal of the link is the save's.
+// link(2): macOS gives ENOTSUP (measured on exFAT and FAT), Linux EPERM for a file system without them.
+#[cfg(unix)]
+fn links_unsupported(e: &io::Error) -> bool {
+    match e.raw_os_error() {
+        Some(code) if code == libc::ENOTSUP || code == libc::EOPNOTSUPP => true,
+        Some(code) if cfg!(target_os = "linux") && code == libc::EPERM => true,
+        _ => false,
+    }
+}
+
+// Windows: which error a volume without hard links gives is measured with D-86; until then the save refuses
+#[cfg(not(unix))]
+fn links_unsupported(_e: &io::Error) -> bool {
+    false
 }
 
 #[cfg(target_os = "macos")]
@@ -281,6 +302,14 @@ mod tests {
             assert_eq!(refused.kind(), io::ErrorKind::InvalidInput, "{name:?}");
         }
         assert_eq!(listing(dir.path()), Vec::<String>::new(), "not even media/ is made");
+    }
+
+    #[test]
+    fn only_a_volume_without_hard_links_goes_on_to_the_direct_write() {
+        assert!(links_unsupported(&io::Error::from_raw_os_error(libc::ENOTSUP)));
+        for refusal in [libc::EACCES, libc::EROFS, libc::ENOSPC, libc::EIO, libc::EEXIST] {
+            assert!(!links_unsupported(&io::Error::from_raw_os_error(refusal)), "errno {refusal}");
+        }
     }
 
     #[test]
