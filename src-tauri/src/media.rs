@@ -4,19 +4,57 @@
 // has no path in the page, so whether it already is in media/ is found by its name and bytes.
 use std::fs;
 use std::io::{self, Write};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
-// Puts the temporary file at the target only if nothing is there: the system's own exclusive rename where it has one,
-// else a hard link (the temporary goes in either case). A replacing rename is never the way.
-fn publish(temp: &Path, target: &Path, system_rename: bool) -> io::Result<()> {
-    if system_rename {
-        if let Some(result) = exclusive_rename(temp, target) {
-            return result;
+// How a written file is put at its place without replacing anything, best first: the system's own exclusive rename,
+// a hard link, and — on a volume with neither (exFAT, measured on macOS) — writing the bytes into a file made only if
+// the name is free. The last one shows a reader a file still being written; it never replaces one either.
+#[derive(Clone, Copy, PartialEq, PartialOrd)]
+pub(crate) enum Way {
+    Rename,
+    Link,
+    // the app comes to it through the other two; a test starts at it
+    #[cfg_attr(not(test), allow(dead_code))]
+    Write,
+}
+
+// Puts the temporary file (it goes in every case) at the target only if nothing is there.
+fn publish(temp: &Path, target: &Path, bytes: &[u8], first: Way) -> io::Result<()> {
+    if first <= Way::Rename {
+        match exclusive_rename(temp, target) {
+            Some(Ok(())) => return Ok(()),
+            Some(Err(e)) => {
+                let _ = fs::remove_file(temp);
+                return Err(e);
+            }
+            None => {}
         }
     }
-    let linked = fs::hard_link(temp, target);
+    if first <= Way::Link {
+        let linked = fs::hard_link(temp, target);
+        match linked {
+            Ok(()) => {
+                let _ = fs::remove_file(temp);
+                return Ok(());
+            }
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                let _ = fs::remove_file(temp);
+                return Err(e);
+            }
+            // a volume without hard links: the bytes are written at the place
+            Err(_) => {}
+        }
+    }
     let _ = fs::remove_file(temp);
-    linked
+    let mut file = fs::OpenOptions::new().write(true).create_new(true).open(target)?;
+    let written = file.write_all(bytes).and_then(|_| file.sync_all());
+    if written.is_err() {
+        drop(file);
+        // the file was made here a moment ago: it is ours to take back
+        let _ = fs::remove_file(target);
+    }
+    written
 }
 
 #[cfg(target_os = "macos")]
@@ -31,7 +69,7 @@ fn exclusive_rename(from: &Path, to: &Path) -> Option<io::Result<()>> {
         return Some(Ok(()));
     }
     let e = io::Error::last_os_error();
-    // a volume without the exclusive rename: the hard link is tried instead
+    // a volume without the exclusive rename: the next way is tried
     if matches!(e.raw_os_error(), Some(libc::ENOTSUP) | Some(libc::EINVAL)) {
         return None;
     }
@@ -57,7 +95,7 @@ fn exclusive_rename(from: &Path, to: &Path) -> Option<io::Result<()>> {
     Some(Err(e))
 }
 
-// Windows: the exclusive move comes with D-86; the hard link stands in until then
+// Windows: the exclusive move comes with D-86; the next ways stand in until then
 #[cfg(not(any(target_os = "macos", target_os = "linux")))]
 fn exclusive_rename(_from: &Path, _to: &Path) -> Option<io::Result<()>> {
     None
@@ -72,63 +110,69 @@ fn name_with(stem: &str, ext: &str, n: u32) -> String {
     }
 }
 
-// Writes the bytes into the folder under the name, or name-2, name-3… when it is taken; gives back the name used.
-pub fn save_media(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<String> {
-    save_media_with(dir, name, bytes, true, &mut |_| {})
+// The name of a dropped file comes from the page: only a plain file name is taken, never a path (a/b.png, ../x.png)
+fn plain_name(name: &str) -> bool {
+    let mut parts = Path::new(name).components();
+    let one = matches!((parts.next(), parts.next()), (Some(Component::Normal(part)), None) if part == name);
+    one && !name.contains(['/', '\\'])
 }
 
-// before_publish runs once the temporary file is written (a test takes the name there); system_rename false tries the
-// hard link only
+// each try writes a temporary file of its own: two saves at once in one process never meet on a name
+static TEMPS: AtomicU64 = AtomicU64::new(0);
+
+fn write_temp(dir: &Path, bytes: &[u8]) -> io::Result<PathBuf> {
+    loop {
+        let n = TEMPS.fetch_add(1, Ordering::Relaxed);
+        let temp = dir.join(format!(".podlite-media-{}-{n}", std::process::id()));
+        let mut file = match fs::OpenOptions::new().write(true).create_new(true).open(&temp) {
+            Ok(file) => file,
+            // left by an earlier run of the same process number: the next one
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        };
+        if let Err(e) = file.write_all(bytes).and_then(|_| file.sync_all()) {
+            drop(file);
+            let _ = fs::remove_file(&temp);
+            return Err(e);
+        }
+        return Ok(temp);
+    }
+}
+
+// Writes the bytes into the folder under the name, or name-2, name-3… when it is taken; gives back the name used.
+pub fn save_media(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<String> {
+    save_media_with(dir, name, bytes, Way::Rename, &mut |_| {})
+}
+
+// before_publish runs once the temporary file of a try is written (a test takes the name there); first is the way
+// tried first
 pub(crate) fn save_media_with(
     dir: &Path,
     name: &str,
     bytes: &[u8],
-    system_rename: bool,
+    first: Way,
     before_publish: &mut dyn FnMut(&Path),
 ) -> io::Result<String> {
+    if !plain_name(name) {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("not a file name: {name}")));
+    }
     fs::create_dir_all(dir)?;
     let (stem, ext) = match name.rfind('.') {
         Some(dot) if dot > 0 => (&name[..dot], &name[dot + 1..]),
         _ => (name, ""),
     };
-    let temp = dir.join(format!(".{name}.podlite-{}", std::process::id()));
-    let written = (|| {
-        let mut file = fs::OpenOptions::new().write(true).create_new(true).open(&temp)?;
-        file.write_all(bytes)?;
-        file.sync_all()
-    })();
-    if let Err(e) = written {
-        let _ = fs::remove_file(&temp);
-        return Err(e);
-    }
     for n in 1.. {
         let candidate = name_with(stem, ext, n);
         let target = dir.join(&candidate);
         if target.exists() {
             continue;
         }
+        let temp = write_temp(dir, bytes)?;
         before_publish(&target);
-        // the hard link leaves the temporary for the next try: it is made again from the same bytes
-        let staged = dir.join(format!(".{candidate}.podlite-{}-{n}", std::process::id()));
-        if let Err(e) = fs::hard_link(&temp, &staged).or_else(|_| fs::copy(&temp, &staged).map(|_| ())) {
-            let _ = fs::remove_file(&temp);
-            return Err(e);
-        }
-        match publish(&staged, &target, system_rename) {
-            Ok(()) => {
-                let _ = fs::remove_file(&staged);
-                let _ = fs::remove_file(&temp);
-                return Ok(candidate);
-            }
-            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
-                let _ = fs::remove_file(&staged);
-                continue;
-            }
-            Err(e) => {
-                let _ = fs::remove_file(&staged);
-                let _ = fs::remove_file(&temp);
-                return Err(e);
-            }
+        match publish(&temp, &target, bytes, first) {
+            Ok(()) => return Ok(candidate),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
         }
     }
     unreachable!("names run out")
@@ -190,22 +234,53 @@ mod tests {
     }
 
     #[test]
-    fn a_name_taken_while_writing_is_not_replaced_by_either_way_of_publishing() {
-        for system_rename in [true, false] {
+    fn a_name_taken_while_writing_is_not_replaced_by_any_way_of_publishing() {
+        for first in [Way::Rename, Way::Link, Way::Write] {
             let dir = tempfile::tempdir().unwrap();
             let media = dir.path().join("media");
-            let name = save_media_with(&media, "shot.png", b"ours", system_rename, &mut |target| {
-                // another window takes the name between the choice and the publishing
+            let name = save_media_with(&media, "shot.png", b"ours", first, &mut |target| {
+                // another program takes the name between the choice and the publishing
                 if target.ends_with("shot.png") {
                     fs::write(target, b"theirs").unwrap();
                 }
             })
             .unwrap();
-            assert_eq!(name, "shot-2.png", "system rename {system_rename}");
+            let way = first as u8;
+            assert_eq!(name, "shot-2.png", "way {way}");
             assert_eq!(fs::read(media.join("shot.png")).unwrap(), b"theirs");
             assert_eq!(fs::read(media.join("shot-2.png")).unwrap(), b"ours");
-            assert_eq!(listing(&media), ["shot-2.png", "shot.png"], "no temporary file is left");
+            assert_eq!(listing(&media), ["shot-2.png", "shot.png"], "no temporary file is left, way {way}");
         }
+    }
+
+    #[test]
+    fn two_saves_of_one_name_at_once_in_one_process_both_land() {
+        let dir = tempfile::tempdir().unwrap();
+        let media = dir.path().join("media");
+        let mut second = None;
+        let first = save_media_with(&media, "shot.png", b"first", Way::Rename, &mut |_| {
+            // another window of the app saves the same name while this one has its temporary written
+            if second.is_none() {
+                second = Some(save_media(&media, "shot.png", b"second").unwrap());
+            }
+        })
+        .unwrap();
+        assert_eq!(second.as_deref(), Some("shot.png"), "the one that publishes first takes the name");
+        assert_eq!(first, "shot-2.png");
+        assert_eq!(fs::read(media.join("shot.png")).unwrap(), b"second");
+        assert_eq!(fs::read(media.join("shot-2.png")).unwrap(), b"first");
+        assert_eq!(listing(&media), ["shot-2.png", "shot.png"], "no temporary file is left");
+    }
+
+    #[test]
+    fn a_name_that_is_not_a_plain_file_name_is_refused_before_anything_is_written() {
+        let dir = tempfile::tempdir().unwrap();
+        let media = dir.path().join("docs/media");
+        for name in ["../outside.png", "a/b.png", "a\\b.png", "/abs.png", "x/", "..", ".", ""] {
+            let refused = save_media(&media, name, b"bytes").unwrap_err();
+            assert_eq!(refused.kind(), io::ErrorKind::InvalidInput, "{name:?}");
+        }
+        assert_eq!(listing(dir.path()), Vec::<String>::new(), "not even media/ is made");
     }
 
     #[test]
@@ -247,5 +322,24 @@ mod tests {
         let found = find_in_media(&media, "p.png", b"XXXX");
         fs::set_permissions(media.join("0/p.png"), fs::Permissions::from_mode(0o644)).unwrap();
         assert_eq!(found.unwrap(), Some(media.join("a/p.png")));
+    }
+
+    // On a disk image without hard links and without the exclusive rename, as a USB stick formatted exFAT:
+    // hdiutil create -size 20m -fs ExFAT -o x.dmg, hdiutil attach -nobrowse x.dmg, then
+    // PODLITE_NO_LINKS_DIR=<mount point> cargo test -- --ignored a_volume_without_links
+    #[test]
+    #[ignore]
+    fn a_volume_without_links_still_takes_pictures_and_replaces_none() {
+        let media = PathBuf::from(std::env::var("PODLITE_NO_LINKS_DIR").expect("PODLITE_NO_LINKS_DIR")).join("media");
+        let _ = fs::remove_dir_all(&media);
+        assert_eq!(save_media(&media, "photo.png", b"one").unwrap(), "photo.png");
+        assert_eq!(save_media(&media, "photo.png", b"two").unwrap(), "photo-2.png");
+        assert_eq!(fs::read(media.join("photo.png")).unwrap(), b"one");
+        assert_eq!(fs::read(media.join("photo-2.png")).unwrap(), b"two");
+        let mut names = listing(&media);
+        // exFAT on macOS keeps ._ files beside the others
+        names.retain(|n| !n.starts_with("._"));
+        assert_eq!(names, ["photo-2.png", "photo.png"], "no temporary file is left");
+        fs::remove_dir_all(&media).unwrap();
     }
 }
