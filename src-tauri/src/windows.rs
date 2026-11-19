@@ -345,7 +345,8 @@ impl Shell {
     }
 
     // A quit macOS asks for (Dock, logout, AppleScript): true when it is to wait for the protocol's answer, false
-    // when the protocol has already let the exit go.
+    // when the protocol has already let the exit go. (Only macOS asks: the hook is quit_hook.rs.)
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     pub fn system_quit(self: &Arc<Self>, app: &AppHandle) -> bool {
         if *self.exit.lock().unwrap() == Exit::Allowed {
             return false;

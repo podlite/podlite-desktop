@@ -219,13 +219,21 @@ mod tests {
         assert_eq!(effective_root(&here), Some((dir.path().to_path_buf(), RecursiveMode::Recursive)));
     }
 
-    // waits for the next change told, at most a bounded number of quiet spells; the bound only ends a hung wait
+    // Waits for the next change that covers the wanted path, at most a bounded number of quiet spells; the bound only
+    // ends a hung wait. A told folder covers what lies below it, as the interface reads it (documents.ts: a path drops
+    // the texts below it): on Linux a file written at once into a new folder may come before the folder is watched,
+    // and only the folder is told.
     fn next(rx: &mpsc::Receiver<Vec<String>>, wanted: &Path) -> Vec<String> {
         let wanted = wanted.to_string_lossy().into_owned();
+        let wanted = wanted.trim_start_matches("/private");
+        let covers = |p: &String| {
+            let p = p.trim_start_matches("/private");
+            wanted == p || wanted.starts_with(&format!("{p}/"))
+        };
         let mut told = Vec::new();
         for _ in 0..50 {
             if let Ok(paths) = rx.recv_timeout(Duration::from_millis(200)) {
-                if paths.is_empty() || paths.iter().any(|p| p.ends_with(wanted.trim_start_matches("/private"))) {
+                if paths.is_empty() || paths.iter().any(covers) {
                     return paths;
                 }
                 told.push(paths);

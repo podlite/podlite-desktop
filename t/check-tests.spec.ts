@@ -3,6 +3,7 @@ import { hintsOf, run } from '../scripts/check-tests.mjs'
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { execFileSync } from 'node:child_process'
 
 // Each sample sits on a line of its own with the samples' mark, so this file holds no hint itself; the mark works only
 // here (the run below shows it does nothing elsewhere).
@@ -88,6 +89,14 @@ describe('the static look at the tests', () => {
       expect(rules('x.rs', rustModule(`${tricky}\n    ${after}`))).toEqual(['pause'])
     // a brace that opens in a string does not carry the module over the code after it
     expect(rules('x.rs', `${rustModule('const A: &str = "{";')}fn work() { ${S.sleepRust} }\n`)).toEqual([])
+  })
+
+  it('started as a command it runs: the hints and the count come out', () => {
+    const out = execFileSync(process.execPath, [join(__dirname, '..', 'scripts', 'check-tests.mjs')], {
+      cwd: join(__dirname, '..'),
+      env: { ...process.env, GITHUB_ACTIONS: '', GITHUB_STEP_SUMMARY: '' },
+    }).toString()
+    expect(out).toMatch(/\d+ hint\(s\) in \d+ file\(s\)\n$/)
   })
 
   it('a run reads the folders vitest runs, prints and annotates each hint escaped, writes the summary, and exits 0', () => {

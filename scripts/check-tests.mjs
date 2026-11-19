@@ -11,7 +11,8 @@
 // there and nowhere else. Prints «file:line: rule: text»; on GitHub Actions also an escaped warning annotation per hint
 // and the list in the job summary. Exit 0, or 1 with --strict when there are hints.
 import { appendFileSync, readdirSync, readFileSync, statSync } from 'node:fs'
-import { join, relative, sep } from 'node:path'
+import { join, relative, resolve, sep } from 'node:path'
+import { pathToFileURL } from 'node:url'
 
 const ID = /\b(?:D|DG|WB|IN|TK|DS|AED)-\d+\b|\bT\d{3,5}\b|\bR\d{1,3}\b/
 const LAYOUT_MARK = 'check-tests: layout input'
@@ -169,7 +170,9 @@ export const run = (root, env = process.env, print = console.log) => {
   return found.length
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+// run as a command (not imported): the script's own address against the one of the path it was started with, which
+// on Windows has a drive and backslashes
+if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
   const count = run(process.cwd())
   process.exit(process.argv.includes('--strict') && count > 0 ? 1 : 0)
 }

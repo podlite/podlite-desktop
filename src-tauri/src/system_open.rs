@@ -33,6 +33,8 @@ pub fn paths_from_args(args: &[String], cwd: &Path) -> Vec<PathBuf> {
 }
 
 // a file:// address from macOS's Opened as a path (spaces and %-escapes undone); any other address is not a file
+// (Opened is macOS's: elsewhere only its test uses it)
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub fn path_from_url(url: &tauri::Url) -> Option<PathBuf> {
     if url.scheme() != "file" {
         return None;
