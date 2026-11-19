@@ -37,6 +37,7 @@ import { EditorSnapshot, makeSnapshotSender } from '../session-snapshot'
 import { windowTitle } from '../title'
 import { listenForShortcuts } from '../menu-keys'
 import { startMediaProbe } from '../media-probe'
+import { replaceVideos } from '../utils/pdf-video'
 import { EditorView } from '@codemirror/view'
 import { StateEffect } from '@codemirror/state'
 import { DiskChange } from '../../platform/types'
@@ -229,20 +230,26 @@ export const onConvertSource = (
   }
 }
 
-const preparePDF = async (text: string, filePath: string) => {
-  const html = await prepareHTML(text, filePath)
-  return getPlatform()
-    .htmlToPdf(html, {
-      landscape: false,
-      pageSize: 'A4',
-      printBackground: true,
-      printSelectionOnly: false,
-      marginsType: 0,
-    })
-    .catch(error => {
-      console.error('Error generating PDF:', error)
-      throw error
-    })
+// An export that fails after the user chose its place says so once, in the window, with the reason;
+// the log keeps it too. A cancelled dialog is not a failure.
+const exportFailed = async (target: string, error: unknown) => {
+  console.error(`Error exporting ${target}:`, error)
+  await getPlatform().showMessageBox({
+    type: 'error',
+    message: `Cannot export ${getPaths().basename(target)}`,
+    detail: String(error instanceof Error ? error.message : error),
+    buttons: ['OK'],
+  })
+}
+
+// control builds of the acceptance kit: the HTML export loses its formula, or draws another one
+const exportSource = (text: string) =>
+  import.meta.env.VITE_PODLITE_RED === 'export-formula' ? text.replace(/^(=formula\n).*$/m, '$1x^2') : text
+const exportedHtml = (html: string) => {
+  if (import.meta.env.VITE_PODLITE_RED !== 'export-html') return html
+  const doc = new DOMParser().parseFromString(html, 'text/html')
+  doc.querySelectorAll('.formula').forEach(formula => formula.remove())
+  return doc.documentElement.outerHTML
 }
 
 export const prepareHTML = (
@@ -258,22 +265,22 @@ export const prepareHTML = (
 ): Promise<string> => {
   // this export's own pictures: it waits only for what it asked for
   const images = makeImageResolver(read)
-  return new Promise(resolve => {
-    var newDiv = document.createElement('div')
+  return new Promise((resolve, reject) => {
+    const newDiv = document.createElement('div')
     newDiv.hidden = true
     document.body.appendChild(newDiv)
-    ReactDOM.render(
-      <React.StrictMode>
-        <div>{onConvertSource(text, filePath, true, undefined, undefined, images).result}</div>
-      </React.StrictMode>,
-      newDiv,
-      async () => {
-        // formulas, diagrams, highlighted code and pictures are drawn after this callback
-        const left = await wait(newDiv, { pending: images.pending })
-        if (left.length > 0) console.warn(`export: not drawn: ${left.join(', ')}`)
-        const rendered = newDiv.innerHTML
-        document.body.removeChild(newDiv)
-        const html = `<html>
+    // the hidden copy goes in every outcome; a failure reaches the export, which says so
+    const remove = () => {
+      ReactDOM.unmountComponentAtNode(newDiv)
+      newDiv.remove()
+    }
+    const draw = async () => {
+      // formulas, diagrams, highlighted code and pictures are drawn after the render's callback
+      const left = await wait(newDiv, { pending: images.pending })
+      // not drawn in time is a warning, not a failure: the export goes on with what is there
+      if (left.length > 0) console.warn(`export: not drawn: ${left.join(', ')}`)
+      const rendered = newDiv.innerHTML
+      const html = `<html>
         <head>
         <style>
         ${PODLITE_CSS}
@@ -315,9 +322,22 @@ export const prepareHTML = (
         <footer id="pageFooter">Made in <a href="https://github.com/podlite/podlite-desktop">podlite</a></footer>
         </body>
         </html>`
-        resolve(html)
-      },
-    )
+      return html
+    }
+    try {
+      ReactDOM.render(
+        <React.StrictMode>
+          <div>{onConvertSource(text, filePath, true, undefined, undefined, images).result}</div>
+        </React.StrictMode>,
+        newDiv,
+        () => {
+          draw().then(resolve, reject).finally(remove)
+        },
+      )
+    } catch (error) {
+      remove()
+      reject(error)
+    }
   })
 }
 
@@ -618,11 +638,12 @@ const App = () => {
         defaultPath: `*/${fileName}.html`,
         buttonLabel: 'Export',
       })
-      if (!canceled && filePath1) {
-        const html = await prepareHTML(textRef.current, filePath)
-        await getPlatform()
-          .writeTextFile(filePath1, html)
-          .catch(error => console.error('Error writing HTML:', error))
+      if (canceled || !filePath1) return
+      try {
+        const html = exportedHtml(await prepareHTML(exportSource(textRef.current), filePath))
+        await getPlatform().writeTextFile(filePath1, html)
+      } catch (error) {
+        await exportFailed(filePath1, error)
       }
     }
     getPlatform().on('exportHtml', exportToHtml)
@@ -637,12 +658,15 @@ const App = () => {
         defaultPath: `*/${fileName}.pdf`,
         buttonLabel: 'Export',
       })
-      if (!canceled && filePath1) {
-        const pdf = await preparePDF(textRef.current, filePath).catch(() => null)
-        if (pdf)
-          await getPlatform()
-            .writeBinaryFile(filePath1, pdf)
-            .catch(error => console.error('Error writing PDF:', error))
+      if (canceled || !filePath1) return
+      try {
+        // the engine prints no frame of a video: on the PDF path it becomes a frame with its name
+        const html = await prepareHTML(textRef.current, filePath)
+        const page = import.meta.env.VITE_PODLITE_RED === 'pdf-video' ? html : replaceVideos(html)
+        // the shell prints the page and writes the file itself: a window closed meanwhile does not lose it
+        await getPlatform().exportPdf(page, filePath1)
+      } catch (error) {
+        await exportFailed(filePath1, error)
       }
     }
     getPlatform().on('exportPdf', exportPdf)

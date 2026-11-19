@@ -1,7 +1,7 @@
 // The menu as data, apart from Tauri so it is tested without a window system: one table feeds the menu
 // and the window's key handler. Each command says how it runs — by the shell, as an event to the window, or as a
 // ready-made item of the system — and what window it needs. The composition follows the Electron menu (menu.ts of
-// 0.9.0) without Import → Markdown and the exports. Delete is the window's own: Tauri 2.12.5 has no ready-made
+// 0.9.0) without Import → Markdown. Delete is the window's own: Tauri 2.12.5 has no ready-made
 // Delete item, so the window deletes the selection itself.
 
 pub const HOME_PAGE: &str = "https://github.com/podlite/podlite-desktop";
@@ -85,6 +85,19 @@ impl Keys {
 pub enum Item {
     Command { id: &'static str, label: &'static str, keys: Option<Keys>, run: Run, target: Target },
     Separator,
+    // a submenu of commands (File → Export to…)
+    Submenu { label: &'static str, items: Vec<Item> },
+}
+
+// the commands of a menu's items, those of its submenus among them
+fn commands(items: Vec<Item>) -> Vec<Item> {
+    items
+        .into_iter()
+        .flat_map(|item| match item {
+            Item::Submenu { items, .. } => commands(items),
+            item => vec![item],
+        })
+        .collect()
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -152,6 +165,15 @@ pub fn menus(os: Os, devtools: bool) -> Vec<MenuSpec> {
             command("menu-file-save", "Save", keys(false, 's'), Run::Event, Target::Window),
             command("menu-file-save-as", "Save as", keys(true, 's'), Run::Event, Target::Window),
             Item::Separator,
+            // the window exports its document; as in Electron, no shortcut
+            Item::Submenu {
+                label: "Export to...",
+                items: vec![
+                    command("exportHtml", "Html", None, Run::Event, Target::Window),
+                    command("exportPdf", "Pdf", None, Run::Event, Target::Window),
+                ],
+            },
+            Item::Separator,
             command(CLOSE_WINDOW, "Close Window", keys(false, 'w'), Run::Shell, Target::Window),
         ],
         help: false,
@@ -203,7 +225,7 @@ pub fn menus(os: Os, devtools: bool) -> Vec<MenuSpec> {
 pub fn key_commands(os: Os, devtools: bool) -> Vec<(&'static str, Keys)> {
     menus(os, devtools)
         .into_iter()
-        .flat_map(|m| m.items)
+        .flat_map(|m| commands(m.items))
         .filter_map(|item| match item {
             Item::Command { id, keys: Some(keys), run: Run::Shell | Run::Event, .. } => Some((id, keys)),
             _ => None,
@@ -220,7 +242,7 @@ pub fn key_handler_on(os: Os) -> bool {
 pub fn find(os: Os, devtools: bool, id: &str) -> Option<Item> {
     menus(os, devtools)
         .into_iter()
-        .flat_map(|m| m.items)
+        .flat_map(|m| commands(m.items))
         .find(|item| matches!(item, Item::Command { id: i, .. } if *i == id))
 }
 
@@ -281,20 +303,25 @@ pub fn decide(os: Os, devtools: bool, id: &str, from_keys: bool, cx: &Context) -
 mod tests {
     use super::*;
 
-    // the menu as a list of «Menu / Item» lines, separators left out
+    // the menu as a list of «Menu / Item» lines (a submenu's as «Menu / Submenu / Item»), separators left out
     fn lines(os: Os, devtools: bool) -> Vec<String> {
-        menus(os, devtools)
-            .iter()
-            .flat_map(|m| {
-                m.items.iter().filter_map(move |i| match i {
-                    Item::Command { label, .. } => Some(format!("{} / {label}", m.title)),
-                    Item::Separator => None,
-                })
-            })
-            .collect()
+        fn of(path: &str, items: &[Item], out: &mut Vec<String>) {
+            for item in items {
+                match item {
+                    Item::Command { label, .. } => out.push(format!("{path} / {label}")),
+                    Item::Submenu { label, items } => of(&format!("{path} / {label}"), items, out),
+                    Item::Separator => {}
+                }
+            }
+        }
+        let mut out = Vec::new();
+        for m in menus(os, devtools) {
+            of(m.title, &m.items, &mut out);
+        }
+        out
     }
 
-    // Electron's menu.ts of 0.9.0, as it shows on each system, without Import → Markdown and Export
+    // Electron's menu.ts of 0.9.0, as it shows on each system, without Import → Markdown
     fn electron(os: Os) -> Vec<String> {
         let mut out = Vec::new();
         if os == Os::Mac {
@@ -305,7 +332,15 @@ mod tests {
                 "podlite / Quit podlite",
             ]);
         }
-        out.extend(["File / New", "File / Open", "File / Save", "File / Save as", "File / Close Window"]);
+        out.extend([
+            "File / New",
+            "File / Open",
+            "File / Save",
+            "File / Save as",
+            "File / Export to... / Html",
+            "File / Export to... / Pdf",
+            "File / Close Window",
+        ]);
         out.extend([
             "Edit / Undo",
             "Edit / Redo",
@@ -366,7 +401,7 @@ mod tests {
     fn the_events_carry_the_names_the_window_listens_to() {
         let events: Vec<&str> = menus(Os::Mac, true)
             .into_iter()
-            .flat_map(|m| m.items)
+            .flat_map(|m| commands(m.items))
             .filter_map(|i| match i {
                 Item::Command { id, run: Run::Event, .. } => Some(id),
                 _ => None,
@@ -375,7 +410,15 @@ mod tests {
         // the names App.tsx listens to
         assert_eq!(
             events,
-            ["menu-file-save", "menu-file-save-as", "edit-delete", "view-preview-toggle", "view-halfpreview-toggle"]
+            [
+                "menu-file-save",
+                "menu-file-save-as",
+                "exportHtml",
+                "exportPdf",
+                "edit-delete",
+                "view-preview-toggle",
+                "view-halfpreview-toggle"
+            ]
         );
     }
 

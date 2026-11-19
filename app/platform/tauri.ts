@@ -171,7 +171,7 @@ export const createTauriPlatform = (api: TauriApi, start: TauriStart): Platform 
       api
         .invoke<{ canceled: boolean; filePath?: string }>('show_save_dialog', { options })
         .catch(() => ({ canceled: true })),
-    htmlToPdf: () => Promise.reject(new Error(notYet('htmlToPdf'))),
+    exportPdf: (html, path) => api.invoke<void>('export_pdf', { html, path }),
     readMediaAsDataUrl: path =>
       api
         .invoke<string | null>('read_media_as_data_url', { path })
@@ -188,7 +188,8 @@ export const createTauriPlatform = (api: TauriApi, start: TauriStart): Platform 
     driveCwd: () => undefined,
     pathForFile: () => undefined,
     readTextFile: path => api.invoke<string>('read_text', { path }),
-    writeTextFile: refuse('writeTextFile'),
+    // the export HTML, written as a save is written
+    writeTextFile: (path, text) => api.invoke<void>('write_export', { path, text }),
     writeBinaryFile: refuse('writeBinaryFile'),
     exists: path => api.invoke<boolean>('exists', { path }),
     makeDir: refuse('makeDir'),
