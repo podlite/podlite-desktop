@@ -50,22 +50,28 @@ fn publish(temp: &Path, target: &Path, bytes: &[u8], first: Way) -> io::Result<(
             Err(_) => {}
         }
     }
-    let _ = fs::remove_file(temp);
+    // the temporary goes before the direct write; one that will not go stops the save rather than stay behind it
+    if let Err(stuck) = fs::remove_file(temp) {
+        return Err(io::Error::new(stuck.kind(), format!("the temporary {} is left: {stuck}", temp.display())));
+    }
     let mut file = fs::OpenOptions::new().write(true).create_new(true).open(target)?;
     let Err(e) = file.write_all(bytes).and_then(|_| file.sync_all()) else {
         return Ok(());
     };
     // The unfinished file is taken back only while the name still holds the file made here (a program that moved
     // another file onto the name meanwhile keeps it); the check and the removal are two steps, so a move between them
-    // is not ruled out. A removal that fails is said, with the name left behind.
+    // is not ruled out. A removal that fails, or a check that cannot tell, is said with the name that may be left.
+    let left = |why: String| Err(io::Error::new(e.kind(), format!("{e}; the unfinished {} {why}", target.display())));
     let ours = match (file.metadata(), fs::symlink_metadata(target)) {
         (Ok(made), Ok(there)) => same_file(&made, &there),
-        _ => false,
+        // the name is gone: nothing is left there
+        (_, Err(gone)) if gone.kind() == io::ErrorKind::NotFound => return Err(e),
+        (Err(why), _) | (_, Err(why)) => return left(format!("may be left: {why}")),
     };
     drop(file);
     if ours {
-        if let Err(left) = fs::remove_file(target) {
-            return Err(io::Error::new(e.kind(), format!("{e}; the unfinished {} is left: {left}", target.display())));
+        if let Err(why) = fs::remove_file(target) {
+            return left(format!("is left: {why}"));
         }
     }
     Err(e)
@@ -330,6 +336,25 @@ mod tests {
         {
             assert!(!links_unsupported(&io::Error::from_raw_os_error(refusal)), "errno {refusal}");
         }
+    }
+
+    #[test]
+    fn a_temporary_that_will_not_go_stops_the_direct_write() {
+        use std::process::Command;
+        let dir = tempfile::tempdir().unwrap();
+        let media = dir.path().join("media");
+        let mut stuck = None;
+        let refused = save_media_with(&media, "shot.png", b"bytes", Way::Write, &mut |_| {
+            // an immutable file cannot be removed (macOS chflags uchg)
+            let temp = fs::read_dir(&media).unwrap().map(|e| e.unwrap().path()).next().unwrap();
+            assert!(Command::new("chflags").arg("uchg").arg(&temp).status().unwrap().success());
+            stuck = Some(temp);
+        });
+        let stuck = stuck.unwrap();
+        assert!(Command::new("chflags").arg("nouchg").arg(&stuck).status().unwrap().success());
+        let refused = refused.unwrap_err();
+        assert!(refused.to_string().contains("the temporary"), "{refused}");
+        assert!(!media.join("shot.png").exists(), "no picture is written past a temporary that stayed");
     }
 
     #[test]
