@@ -170,7 +170,9 @@ describe('the window export', () => {
     const error = vi.spyOn(console, 'error').mockImplementation(() => {})
     const showMessageBox = vi.fn(() => Promise.resolve({ response: 0 }))
     const writeTextFile = vi.fn()
-    writeTextFile.mockReturnValueOnce(Promise.reject(new Error('EACCES'))).mockReturnValueOnce(Promise.resolve())
+    writeTextFile
+      .mockImplementationOnce(() => Promise.reject(new Error('EACCES')))
+      .mockImplementationOnce(() => Promise.resolve())
     const w = await mountWindow({ showSaveDialog: chosen('/out/doc.html'), showMessageBox, writeTextFile })
     try {
       await w.send('exportHtml', {})
