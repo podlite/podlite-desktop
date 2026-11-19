@@ -119,7 +119,6 @@ describe('the Tauri platform layer', () => {
 
   // what each call does while the shell cannot do it yet
   it.each([
-    ['writeTextFile', (p: any) => p.writeTextFile('/a', 'x')],
     ['writeBinaryFile', (p: any) => p.writeBinaryFile('/a', new Uint8Array())],
     ['makeDir', (p: any) => p.makeDir('/a')],
   ])('%s is refused with a message naming it', async (name, call) => {
@@ -382,6 +381,15 @@ describe('the Tauri platform layer', () => {
     expect(platform.mediaUrl('https://x.org/a.mp4')).toBe('https://x.org/a.mp4')
   })
 
+  it('the exports go to the shell commands: the HTML text to write_export, the PDF page and its path to export_pdf', async () => {
+    const t = fakeTauri({ write_export: null, export_pdf: null })
+    const platform = createTauriPlatform(t.api, start)
+    await platform.writeTextFile('/out/a.html', '<p>x</p>')
+    expect(t.api.invoke).toHaveBeenCalledWith('write_export', { path: '/out/a.html', text: '<p>x</p>' })
+    await platform.exportPdf('<p>x</p>', '/out/a.pdf')
+    expect(t.api.invoke).toHaveBeenCalledWith('export_pdf', { html: '<p>x</p>', path: '/out/a.pdf' })
+  })
+
   it('a picture is saved and found in media through the shell commands, its bytes as a list', async () => {
     const t = fakeTauri({ save_media: 'p-2.png', find_in_media: null })
     const platform = createTauriPlatform(t.api, start)
@@ -396,7 +404,6 @@ describe('the Tauri platform layer', () => {
     expect(platform.cwd()).toBe('/work')
     expect(platform.driveCwd('C:')).toBeUndefined()
     expect(await platform.showSaveDialog({})).toEqual({ canceled: true })
-    await expect(platform.htmlToPdf('<p>', {} as any)).rejects.toThrow('htmlToPdf: not in the Tauri shell yet')
   })
 
   it('a question is answered as cancelled: the cancel button, else the last one', async () => {

@@ -133,24 +133,89 @@ const drain = async (done: () => boolean) => {
 }
 
 describe('the window export', () => {
+  const chosen = (filePath = '/out/doc.pdf') => vi.fn(() => Promise.resolve({ canceled: false, filePath }))
+
   it.each([
-    ['exportHtml', 'Error writing HTML:'],
-    ['exportPdf', 'Error writing PDF:'],
-  ])('%s takes a refused write: the error is reported, nothing is left unhandled', async (channel, report) => {
+    ['exportHtml', { writeTextFile: vi.fn(() => Promise.reject(new Error('EACCES'))) }, '/out/doc.html'],
+    [
+      'exportPdf',
+      { exportPdf: vi.fn(() => Promise.reject(new Error('the engine never reported the end'))) },
+      '/out/doc.pdf',
+    ],
+  ])('%s that fails says so once, with the name and the reason', async (channel, failing, target) => {
     const error = vi.spyOn(console, 'error').mockImplementation(() => {})
-    const w = await mountWindow({
-      showSaveDialog: vi.fn(() => Promise.resolve({ canceled: false, filePath: '/out/doc' })),
-      htmlToPdf: vi.fn(() => Promise.resolve(new Uint8Array([1]))),
-      writeTextFile: vi.fn(() => Promise.reject(new Error('EACCES'))),
-      writeBinaryFile: vi.fn(() => Promise.reject(new Error('EACCES'))),
-    })
+    const showMessageBox = vi.fn(() => Promise.resolve({ response: 0 }))
+    const w = await mountWindow({ showSaveDialog: chosen(target), showMessageBox, ...failing })
     try {
       await w.send(channel, {})
-      await drain(() => error.mock.calls.some(c => c[0] === report))
-      expect(error).toHaveBeenCalledWith(report, expect.objectContaining({ message: 'EACCES' }))
+      await drain(() => showMessageBox.mock.calls.length > 0)
+      await settle()
+      expect(showMessageBox).toHaveBeenCalledTimes(1)
+      const name = target.split('/').pop()
+      expect(showMessageBox).toHaveBeenCalledWith(
+        expect.objectContaining({
+          type: 'error',
+          message: `Cannot export ${name}`,
+          detail: expect.stringMatching(/EACCES|never reported/),
+        }),
+      )
+      expect(error).toHaveBeenCalled()
     } finally {
       w.unmount()
       error.mockRestore()
+    }
+  })
+
+  it.each(['exportHtml', 'exportPdf'])('%s cancelled in its dialog writes nothing and says nothing', async channel => {
+    const showMessageBox = vi.fn(() => Promise.resolve({ response: 0 }))
+    const writeTextFile = vi.fn(() => Promise.resolve())
+    const exportPdf = vi.fn(() => Promise.resolve())
+    const w = await mountWindow({
+      showSaveDialog: vi.fn(() => Promise.resolve({ canceled: true })),
+      showMessageBox,
+      writeTextFile,
+      exportPdf,
+    })
+    try {
+      await w.send(channel, {})
+      await settle()
+      await settle()
+      expect(writeTextFile).not.toHaveBeenCalled()
+      expect(exportPdf).not.toHaveBeenCalled()
+      expect(showMessageBox).not.toHaveBeenCalled()
+    } finally {
+      w.unmount()
+    }
+  })
+
+  it('exportPdf hands the page and the chosen path to the shell, which writes the file; the HTML export keeps its video', async () => {
+    const exportPdf = vi.fn((_html: string, _path: string) => Promise.resolve())
+    const writeTextFile = vi.fn((_path: string, _text: string) => Promise.resolve())
+    const showSaveDialog = vi.fn()
+    showSaveDialog
+      .mockReturnValueOnce(Promise.resolve({ canceled: false, filePath: '/out/doc.pdf' }))
+      .mockReturnValueOnce(Promise.resolve({ canceled: false, filePath: '/out/doc.html' }))
+    const w = await mountWindow({ showSaveDialog, exportPdf, writeTextFile })
+    try {
+      await w.send('file', {
+        content: '=picture media/clip.mp4\n',
+        filePath: '/n/doc.podlite',
+        fileType: 'podlite',
+        offerId: 1,
+      })
+      await settle()
+      await w.send('exportPdf', {})
+      await drain(() => exportPdf.mock.calls.length > 0)
+      const [page, path] = exportPdf.mock.calls[0]
+      expect(path).toBe('/out/doc.pdf')
+      expect(page).not.toContain('<video')
+      expect(page).toContain('clip.mp4')
+      expect(page).not.toContain('/n/media')
+      await w.send('exportHtml', {})
+      await drain(() => writeTextFile.mock.calls.length > 0)
+      expect(writeTextFile.mock.calls[0][1]).toContain('<video')
+    } finally {
+      w.unmount()
     }
   })
 })

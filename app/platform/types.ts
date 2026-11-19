@@ -11,14 +11,6 @@ export type MessageBoxOptions = {
 
 export type SaveDialogOptions = { defaultPath?: string; buttonLabel?: string; title?: string }
 
-export type PdfOptions = {
-  landscape: boolean
-  pageSize: string
-  printBackground: boolean
-  printSelectionOnly: boolean
-  marginsType: number
-}
-
 export type ShellListener<T = unknown> = (event: unknown, payload: T) => void
 
 // how a save went; only 'saved' means the file holds the text. 'stale': the window had left the document meanwhile
@@ -67,7 +59,8 @@ export type Platform = {
   openUrl(url: string): void
   showMessageBox(options: MessageBoxOptions): Promise<{ response: number }>
   showSaveDialog(options: SaveDialogOptions): Promise<{ canceled: boolean; filePath?: string }>
-  htmlToPdf(html: string, options: PdfOptions): Promise<Uint8Array>
+  // the shell prints the export page into a PDF with an A4 page and writes it to path (plan D-84)
+  exportPdf(html: string, path: string): Promise<void>
   readMediaAsDataUrl(path: string): Promise<string | null>
   // the address the preview plays a local video from (file:// with the raw path in, the asset protocol out)
   mediaUrl(fileUrl: string): string

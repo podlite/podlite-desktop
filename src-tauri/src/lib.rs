@@ -3,6 +3,8 @@
 // export come later.
 mod doc;
 mod exit;
+mod export_pdf;
+mod export_print;
 mod media;
 mod menu_spec;
 mod quit_hook;
@@ -431,6 +433,27 @@ fn find_in_media(dir: String, name: String, bytes: Vec<u8>) -> Result<Option<Str
         .map_err(|e| e.to_string())
 }
 
+// the export HTML, written to the place the user chose as a save is written (plan D-84)
+#[tauri::command]
+fn write_export(path: String, text: String) -> Result<(), String> {
+    save::write_atomically(Path::new(&path), text.as_bytes()).map(|_| ()).map_err(|e| e.to_string())
+}
+
+// The PDF of the export HTML: the engine prints it, the shell checks it and writes it to the place the user chose, so
+// a document window closed meanwhile does not lose the file (plan D-84). Async: a window made from a synchronous
+// command blocks on Windows.
+#[tauri::command]
+async fn export_pdf(app: AppHandle, html: String, path: String) -> Result<(), String> {
+    let exports = Arc::clone(&app.state::<Arc<export_pdf::Exports>>());
+    let printer = export_print::TauriPrinter::new(app.clone(), Arc::clone(&exports));
+    let page = export_print::page(&html);
+    tauri::async_runtime::spawn_blocking(move || {
+        exports.run(&printer, &page, Path::new(&path), export_pdf::Limits::REAL)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 // the page subscribed to every event of the shell (plan D-82)
 #[tauri::command]
 fn page_ready(window: WebviewWindow, shell: tauri::State<Arc<windows::Shell>>) {
@@ -671,23 +694,38 @@ fn build_menu(app: &AppHandle, open_in_preview: bool) -> tauri::Result<Menu<taur
     for spec in menu_spec::menus(menu_spec::this_os(), cfg!(feature = "devtools")) {
         let id = if spec.help { HELP_SUBMENU_ID } else { spec.title };
         let submenu = Submenu::with_id(app, id, spec.title, true)?;
-        for item in &spec.items {
-            match item {
-                Item::Separator => submenu.append(&PredefinedMenuItem::separator(app)?)?,
-                Item::Command { run: Run::Native(which), label, .. } => {
-                    submenu.append(&native_item(app, *which, label)?)?
-                }
-                Item::Command { id, label, run: Run::Check, .. } => {
-                    submenu.append(&CheckMenuItem::with_id(app, *id, *label, true, open_in_preview, None::<&str>)?)?
-                }
-                Item::Command { id, label, keys, .. } => {
-                    submenu.append(&MenuItem::with_id(app, *id, *label, true, keys.map(|k| k.accelerator()))?)?
-                }
-            }
-        }
+        append_items(app, &submenu, &spec.items, open_in_preview)?;
         menu.append(&submenu)?;
     }
     Ok(menu)
+}
+
+fn append_items(
+    app: &AppHandle,
+    submenu: &Submenu<tauri::Wry>,
+    items: &[Item],
+    open_in_preview: bool,
+) -> tauri::Result<()> {
+    for item in items {
+        match item {
+            Item::Separator => submenu.append(&PredefinedMenuItem::separator(app)?)?,
+            Item::Submenu { label, items } => {
+                let inner = Submenu::new(app, *label, true)?;
+                append_items(app, &inner, items, open_in_preview)?;
+                submenu.append(&inner)?
+            }
+            Item::Command { run: Run::Native(which), label, .. } => {
+                submenu.append(&native_item(app, *which, label)?)?
+            }
+            Item::Command { id, label, run: Run::Check, .. } => {
+                submenu.append(&CheckMenuItem::with_id(app, *id, *label, true, open_in_preview, None::<&str>)?)?
+            }
+            Item::Command { id, label, keys, .. } => {
+                submenu.append(&MenuItem::with_id(app, *id, *label, true, keys.map(|k| k.accelerator()))?)?
+            }
+        }
+    }
+    Ok(())
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -718,6 +756,12 @@ pub fn run() {
             let session = windows::import(app.handle());
             let writer = session::Writer::start(windows::session_dir(app.handle()), windows::log);
             app.manage(Arc::new(windows::Shell::new(writer, session.open_in_preview)));
+            // PDF exports, and the folders an earlier run could not remove at its quit (plan D-84)
+            let temp = std::env::temp_dir();
+            for gone in export_pdf::sweep_stale(&temp, export_pdf::process_alive) {
+                windows::log(format!("export folder of an earlier run removed: {}", gone.display()));
+            }
+            app.manage(Arc::new(export_pdf::Exports::new(temp)));
             app.set_menu(build_menu(app.handle(), session.open_in_preview)?)?;
             // the documents named on this launch's command line join what macOS may have sent before the start
             let args: Vec<String> = std::env::args().collect();
@@ -755,7 +799,9 @@ pub fn run() {
             key_commands,
             page_ready,
             save_media,
-            find_in_media
+            find_in_media,
+            write_export,
+            export_pdf
         ])
         .build(tauri::generate_context!())
         .expect("error while building the Podlite shell")
@@ -786,7 +832,7 @@ mod tests {
         let source = include_str!("lib.rs");
         let list = &source[source.find("generate_handler![").unwrap()..];
         let list = &list[..list.find("])").unwrap()];
-        for command in ["menu_command", "key_commands", "quit_ready", "close_ready"] {
+        for command in ["menu_command", "key_commands", "quit_ready", "close_ready", "write_export", "export_pdf"] {
             assert!(list.contains(command), "{command} is not registered");
         }
     }

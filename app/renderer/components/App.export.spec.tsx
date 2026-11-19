@@ -24,6 +24,33 @@ const HIGHLIGHTED = '<pre class="shiki"><code><span style="color:#d73a49">say</s
 // drain the promise queue and the React work it starts
 const settle = () => act(async () => {})
 
+describe('a failed export draw', () => {
+  it('a wait that fails reaches the export, and the hidden copy of the document goes', async () => {
+    const before = document.body.children.length
+    const wait = vi.fn(() => Promise.reject(new Error('the drawing broke')))
+    const html = prepareHTML('=para\nexported text\n', '/tmp/a.podlite', { wait })
+    await expect(html).rejects.toThrow('the drawing broke')
+    await settle()
+    expect(document.body.children.length).toBe(before)
+  })
+
+  it('a list of what was not drawn is a warning: the HTML comes, the hidden copy goes', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      const before = document.body.children.length
+      const html = await prepareHTML('=para\nexported text\n', '/tmp/a.podlite', {
+        wait: () => Promise.resolve(['formula']),
+      })
+      await settle()
+      expect(html).toContain('exported text')
+      expect(warn).toHaveBeenCalledWith('export: not drawn: formula')
+      expect(document.body.children.length).toBe(before)
+    } finally {
+      warn.mockRestore()
+    }
+  })
+})
+
 describe('the export waits for the drawn document', () => {
   beforeEach(() => vi.useFakeTimers())
   afterEach(() => vi.useRealTimers())

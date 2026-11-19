@@ -28,6 +28,19 @@ sha2 = "0.10"
 # the same version the window library uses
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "=0.6.5"
+# the PDF export prints the page through NSPrintOperation of the WKWebView (plan D-84); the versions the window library uses
+objc2-foundation = { version = "=0.3.2", features = ["NSURL", "NSString", "NSDictionary", "NSGeometry"] }
+objc2-app-kit = { version = "=0.3.2", features = ["NSPrintInfo", "NSPrintOperation", "NSView", "NSResponder", "NSWindow"] }
+objc2-web-kit = { version = "=0.3.2", features = ["WKWebView", "objc2-app-kit"] }
+
+# the PDF export on Windows (PrintToPdf of WebView2) and Linux (PrintOperation of WebKitGTK); checked live with D-86, D-87
+[target.'cfg(target_os = "windows")'.dependencies]
+webview2-com = "=0.39.1"
+windows = "=0.62.2"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+webkit2gtk = "=2.0.2"
+gtk = "=0.18.2"
 
 [dev-dependencies]
 tempfile = "=3.27.0"
@@ -61,3 +74,14 @@ store = []
 red-extra-window = []
 # control build for D-83: a dropped picture already in media/ is not found, so it is copied
 red-media-copy = []
+# the print window of the PDF export (D-84), for the measurement that picks its kind: hidden, shown without focus off
+# screen, or visible as in the probe (the default until the measurement)
+print-hidden = []
+print-unfocused = []
+# control builds for D-84: Letter paper; white code background; the print without waiting for the page; the export's
+# folder not removed; the print window takes the focus while printing
+red-pdf-letter = []
+red-pdf-white-code = []
+red-pdf-noready = []
+red-export-temp = []
+red-print-steal = []

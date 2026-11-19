@@ -391,6 +391,8 @@ impl Shell {
                     let _ = app.emit_to(label.as_str(), "quit-blocked", serde_json::json!({ "attempt": attempt }));
                 }
                 self.answer_system(app, false);
+                // PDF exports are taken again (plan D-84)
+                app.state::<Arc<crate::export_pdf::Exports>>().reopen();
                 // files from the system that waited for the quit go on now
                 app.state::<Mutex<Receiver>>().lock().unwrap().reopen();
                 wake_requests(app);
@@ -414,6 +416,8 @@ impl Shell {
             } else {
                 registry.quit();
                 drop(registry);
+                // no new PDF export joins a quit that goes (plan D-84)
+                app.state::<Arc<crate::export_pdf::Exports>>().close_for(attempt);
                 // what came from the system while the windows were asked goes no further: the app quits; what comes
                 // later is dropped as it comes (and said so)
                 let dropped = app.state::<Mutex<Receiver>>().lock().unwrap().close_for_quit();
@@ -455,6 +459,14 @@ impl Shell {
             };
             match then {
                 Some(Then::Exit) => {
+                    // an export writing its file is waited for, the others given up and their folders removed
+                    let exports = Arc::clone(&app.state::<Arc<crate::export_pdf::Exports>>());
+                    let printer = crate::export_print::TauriPrinter::new(app.clone(), Arc::clone(&exports));
+                    exports.finish_for_exit(
+                        &printer,
+                        std::time::Duration::from_secs(10),
+                        std::time::Duration::from_millis(250),
+                    );
                     if !shell.answer_system(&app, true) {
                         app.exit(0);
                     }

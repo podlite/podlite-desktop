@@ -20,7 +20,7 @@ export const fakePlatform = (overrides: Partial<Platform> = {}): Platform => ({
   openUrl: vi.fn(),
   showMessageBox: vi.fn(() => Promise.resolve({ response: 0 })),
   showSaveDialog: vi.fn(() => Promise.resolve({ canceled: true })),
-  htmlToPdf: vi.fn(() => Promise.resolve(new Uint8Array())),
+  exportPdf: vi.fn(() => Promise.resolve()),
   readMediaAsDataUrl: vi.fn(() => Promise.resolve(null)),
   mediaUrl: (fileUrl: string) => fileUrl,
   saveMedia: vi.fn((_dir: string, name: string) => Promise.resolve(name)),
