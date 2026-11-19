@@ -1,6 +1,7 @@
 // A probe build of the acceptance kit (plan D-83) writes what the preview's media do into the page, where the kit reads
 // it through the accessibility tree: each picture's width and the SHA-256 of the bytes it shows, each video's state and
-// time, and the answer to a range request for the big video. Two control builds break it on purpose: a video paused
+// time, and the answer to a range request for the big video. It starts each video muted (play, never a jump in time),
+// and a button of its own jumps the big video forward, so the kit can press it and see playing go on from there. Two control builds break it on purpose: a video paused
 // as soon as it plays, a picture read from another file of the same size.
 
 const hex = (buffer: ArrayBuffer) => Array.from(new Uint8Array(buffer), b => b.toString(16).padStart(2, '0')).join('')
@@ -13,6 +14,25 @@ export const startMediaProbe = (red: string | undefined) => {
   const digests = new Map<string, string>()
   let range = ''
   const frozen = new WeakSet<HTMLVideoElement>()
+  const started = new WeakSet<HTMLVideoElement>()
+  let seek = ''
+  const jump = told.parentElement!.appendChild(document.createElement('button'))
+  jump.textContent = 'probe-seek'
+  jump.style.cssText = 'position:fixed;right:4px;bottom:4px;font-size:9px;z-index:9999'
+  jump.onclick = () => {
+    const big = Array.from(document.querySelectorAll('video')).find(v => /big/.test(v.currentSrc))
+    if (!big) return
+    const end = big.buffered.length ? big.buffered.end(big.buffered.length - 1).toFixed(1) : '0'
+    const from = big.currentTime.toFixed(2)
+    big.currentTime = 40
+    big.addEventListener(
+      'seeked',
+      () => (seek = `seek from=${from} buffered=${end} reached=${big.currentTime.toFixed(2)}`),
+      {
+        once: true,
+      },
+    )
+  }
   const tick = async () => {
     const lines: string[] = []
     for (const img of Array.from(document.querySelectorAll('img'))) {
@@ -29,6 +49,11 @@ export const startMediaProbe = (red: string | undefined) => {
     }
     for (const video of Array.from(document.querySelectorAll('video'))) {
       const src = video.currentSrc || video.querySelector('source')?.src || ''
+      if (!started.has(video)) {
+        started.add(video)
+        video.muted = true
+        video.play().catch(() => {})
+      }
       if (red === 'video-frozen' && !frozen.has(video)) {
         frozen.add(video)
         video.addEventListener('play', () => video.pause())
@@ -52,6 +77,7 @@ export const startMediaProbe = (red: string | undefined) => {
       }
     }
     if (range && range !== 'asking') lines.push(range)
+    if (seek) lines.push(seek)
     told.textContent = lines.join('\n') || 'media-probe'
   }
   setInterval(tick, 500)
