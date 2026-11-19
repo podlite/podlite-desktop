@@ -23,10 +23,10 @@ describe('the window shortcuts where the menu does not get the keys', () => {
     ['AZERTY Ctrl+W (the physical Z) is Close Window', press('w', 'KeyZ'), 'file-close-window'],
     ['Dvorak: the period on the physical E toggles half preview', press('.', 'KeyE'), 'view-halfpreview-toggle'],
     ['Dvorak: v on the physical period is nothing', press('v', 'Period'), undefined],
-    ['a non-Latin layout: Ctrl+ы on the physical S saves', press('ы', 'KeyS'), 'menu-file-save'],
+    ['a non-Latin layout: Ctrl+ы on the physical S saves', press('ы', 'KeyS'), 'menu-file-save'], // check-tests: layout input
     [
-      'a non-Latin layout: Ctrl+ю on the physical period toggles half preview',
-      press('ю', 'Period'),
+      'a non-Latin layout: Ctrl+ю on the physical period toggles half preview', // check-tests: layout input
+      press('ю', 'Period'), // check-tests: layout input
       'view-halfpreview-toggle',
     ],
     ['the editor search Ctrl+F is not the handler’s', press('f', 'KeyF'), undefined],

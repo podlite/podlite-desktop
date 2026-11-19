@@ -5,7 +5,7 @@ and the preview renders it as Markdown.
 
 ## Text
 
-**Bold**, *italic*, ***both***, `inline code`, ~~struck out~~, and a
+**Bold**, _italic_, **_both_**, `inline code`, ~~struck out~~, and a
 [link](https://podlite.org).
 
 > A blockquote, with **markup** inside it.

@@ -15,9 +15,7 @@
       "assetProtocol": {
         "enable": true,
         "scope": {
-          "allow": [
-            "**"
-          ],
+          "allow": ["**"],
           "requireLiteralLeadingDot": false
         }
       }
@@ -26,47 +24,26 @@
   "bundle": {
     "active": true,
     "copyright": "Copyright (c) 2020-2026 Alexandr Zahatski, https://podlite.org",
-    "targets": [
-      "app"
-    ],
-    "icon": [
-      "icons/32x32.png",
-      "icons/128x128.png",
-      "icons/128x128@2x.png",
-      "icons/icon.icns",
-      "icons/icon.ico"
-    ],
+    "targets": ["app"],
+    "icon": ["icons/32x32.png", "icons/128x128.png", "icons/128x128@2x.png", "icons/icon.icns", "icons/icon.ico"],
     "fileAssociations": [
       {
-        "ext": [
-          "podlite"
-        ],
+        "ext": ["podlite"],
         "name": "Podlite Text",
         "description": "Podlite document",
         "role": "Editor",
         "exportedType": {
           "identifier": "org.podlite.desktop.dev.document",
-          "conformsTo": [
-            "public.plain-text"
-          ]
+          "conformsTo": ["public.plain-text"]
         }
       },
       {
-        "ext": [
-          "pod6",
-          "rakudoc"
-        ],
+        "ext": ["pod6", "rakudoc"],
         "name": "Podlite Text",
         "role": "Editor"
       },
       {
-        "ext": [
-          "md",
-          "markdown",
-          "mkdn",
-          "mkd",
-          "mdown"
-        ],
+        "ext": ["md", "markdown", "mkdn", "mkd", "mdown"],
         "name": "Markdown",
         "role": "Editor",
         "mimeType": "text/markdown"

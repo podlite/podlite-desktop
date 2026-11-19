@@ -868,10 +868,6 @@ mod tests {
         assert!(exists(dir.path().join("sub").to_string_lossy().into_owned()));
     }
 
-    fn args(list: &[&str]) -> Vec<String> {
-        list.iter().map(|s| s.to_string()).collect()
-    }
-
     #[test]
     fn markdown_is_known_by_its_extension() {
         for name in ["a.md", "a.MARKDOWN", "a.mkdn", "a.mkd", "a.mdown"] {

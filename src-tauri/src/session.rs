@@ -384,8 +384,7 @@ mod tests {
     fn the_last_version_goes_past_a_waiting_one_and_is_answered_when_written() {
         let dir = tempfile::tempdir().unwrap();
         let writer = Writer::start(dir.path().to_path_buf(), |_| {});
-        let mut waiting = Session::default();
-        waiting.open_in_preview = true;
+        let waiting = Session { open_in_preview: true, ..Default::default() };
         writer.changed(waiting);
         let mut last = Session::default();
         last.windows.push(WindowEntry { file_path: Some("/n/a.podlite".into()), ..Default::default() });
