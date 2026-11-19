@@ -813,8 +813,8 @@ mod tests {
     use super::*;
 
     // the window's key handler reaches the shell through these commands; a command left out of the handler list
-    // answers «unknown command» and the shortcut does nothing (live on Windows only, D-86)
-    // one app at a time: the plugin is the first one, and the store build goes without it (plan D-82)
+    // answers «unknown command» and the shortcut does nothing (live on Windows only)
+    // one app at a time: the plugin is the first one, and the store build goes without it
     #[test]
     fn the_single_instance_plugin_comes_first_and_not_in_the_store_build() {
         let source = include_str!("lib.rs");
@@ -866,10 +866,6 @@ mod tests {
         assert!(read_text(dir.path().join("none").to_string_lossy().into_owned()).is_err());
         assert!(list_dir(dir.path().join("none").to_string_lossy().into_owned()).is_err());
         assert!(exists(dir.path().join("sub").to_string_lossy().into_owned()));
-    }
-
-    fn args(list: &[&str]) -> Vec<String> {
-        list.iter().map(|s| s.to_string()).collect()
     }
 
     #[test]

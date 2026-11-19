@@ -5,7 +5,9 @@
 use crate::exit::{Barrier, Closes, OnClose, OnCloseAnswer, Outcome, Purpose, Then};
 use crate::registry::{Claim, OpenTo, Registry};
 use crate::session::{self, Bounds, Exit, Session, WindowEntry, Writer};
-use crate::system_open::{Pushed, Receiver, Request};
+#[cfg(target_os = "macos")]
+use crate::system_open::Pushed;
+use crate::system_open::{Receiver, Request};
 use crate::{doc, save, watch, Changed, FilePayload};
 use serde_json::Value;
 use std::collections::HashMap;
@@ -791,7 +793,7 @@ pub fn restore(app: &AppHandle, session: &Session) -> tauri::Result<()> {
     }
     let early = app.state::<Mutex<Receiver>>().lock().unwrap().take_startup();
     // a second launch with no document that came during the start: the window comes to the front once there is one
-    let activate = early.iter().any(|r| *r == Request::Activate);
+    let activate = early.contains(&Request::Activate);
     let paths: Vec<PathBuf> = early
         .into_iter()
         .flat_map(|r| match r {
@@ -1051,7 +1053,7 @@ mod tests {
         assert!(!shell.windows.lock().unwrap()[&w].ready);
         shell.page_ready(&w);
         assert_eq!(*shell.startup.lock().unwrap(), None, "its page listens: a late file goes to a new window");
-        assert!(shell.windows.lock().unwrap()[&w].ready, "and a close asks it (D-80)");
+        assert!(shell.windows.lock().unwrap()[&w].ready, "and a close asks it");
     }
 
     #[test]

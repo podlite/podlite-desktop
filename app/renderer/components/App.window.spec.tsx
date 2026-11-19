@@ -503,7 +503,7 @@ describe('the window: closing and quitting with unsaved text', () => {
       await w.send('file', offer('other', '/n/b.podlite', 5))
       await w.send('menu-file-save', {})
       await settle()
-      // passed over, not turned down: it stays with the shell for after the window thaws (plan D-82)
+      // passed over, not turned down: it stays with the shell for after the window thaws
       expect(documentDeclined).not.toHaveBeenCalledWith(5)
       expect(showMessageBox).toHaveBeenCalledTimes(2)
       expect(saveFile).not.toHaveBeenCalled()
@@ -590,7 +590,7 @@ describe('the window: the menu shortcuts it catches itself, and Delete', () => {
   })
 })
 
-describe('the window: offers kept by the shell, and the start (plan D-82)', () => {
+describe('the window: offers kept by the shell, and the start', () => {
   const offer = (content: string, filePath: string, offerId: number) => ({
     content,
     filePath,

@@ -149,6 +149,7 @@ impl Printer for Arc<TauriPrinter> {
     }
 }
 
+#[cfg(target_os = "macos")]
 type Done = Box<dyn FnOnce(Result<(), String>) + Send>;
 
 #[cfg(target_os = "macos")]
