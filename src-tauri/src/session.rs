@@ -353,6 +353,8 @@ mod tests {
         assert!(session.open_in_preview);
     }
 
+    // permissions as unix sets them
+    #[cfg(unix)]
     #[test]
     fn a_session_that_cannot_be_kept_leaves_no_mark_and_the_import_is_repeated() {
         use std::os::unix::fs::PermissionsExt;

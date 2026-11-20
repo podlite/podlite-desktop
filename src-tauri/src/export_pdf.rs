@@ -631,6 +631,8 @@ mod tests {
         assert_eq!(waiting.lock().unwrap().phase, Phase::Abandoned);
     }
 
+    // permissions as unix sets them
+    #[cfg(unix)]
     #[test]
     fn a_folder_that_cannot_be_removed_is_cleaned_again_later() {
         use std::os::unix::fs::PermissionsExt;

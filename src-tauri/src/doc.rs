@@ -478,6 +478,8 @@ mod tests {
         assert_eq!(change, None, "the offered bytes are the disk's");
     }
 
+    // permissions as unix sets them
+    #[cfg(unix)]
     #[test]
     fn a_failed_save_keeps_the_document_as_it_was() {
         use std::os::unix::fs::PermissionsExt;
