@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { ChangeSet, Text } from '@codemirror/state'
-import { applyEdit, separator, toLF, withEdit } from './line-endings'
+import { applyEdit, kept, separator, toLF, withEdit } from './line-endings'
 
 // an edit made in the editor's text (LF) of the given source, laid onto the source
 const edit = (source: string, spec: Parameters<typeof ChangeSet.of>[0]) =>
@@ -61,6 +61,19 @@ describe('an edit laid onto the bytes of a file', () => {
   it('counts UTF-16 code units, as the editor does', () => {
     expect(edit('\u{1F600}a\r\nb', { from: 3, insert: 'X' })).toBe('\u{1F600}aX\r\nb')
   })
+
+  it('finds a place after many CRLF and lone CR, and right at a line start after a CRLF', () => {
+    const source = 'a\r\nb\rc\r\n\r\nd\ne\r\nf'
+    // the editor's text: a\nb\nc\n\nd\ne\nf; 7 is the start of d, right after the blank line's CRLF, 12 the end
+    expect(
+      edit(source, [
+        { from: 7, insert: 'Y' },
+        { from: 12, insert: 'Z' },
+      ]),
+    ).toBe('a\r\nb\rc\r\n\r\nYd\ne\r\nfZ')
+    // the line ending of the blank line (6 to 7) goes whole
+    expect(edit(source, { from: 6, to: 7 })).toBe('a\r\nb\rc\r\nd\ne\r\nf')
+  })
 })
 
 describe('the check of an edit against the editor', () => {
@@ -68,26 +81,29 @@ describe('the check of an edit against the editor', () => {
 
   it('lays an edit that agrees and gives no error', () => {
     const changes = ChangeSet.of({ from: 0, to: 1, insert: 'X' }, 3)
-    expect(applyEdit('a\r\nb', '', doc('a\nb'), changes, doc('X\nb'))).toEqual({ source: 'X\r\nb' })
+    expect(applyEdit(kept('a\r\nb'), kept(''), doc('a\nb'), changes, doc('X\nb'))).toEqual({
+      source: 'X\r\nb',
+      shown: 'X\nb',
+    })
   })
 
-  it('reports a source that did not match the editor before the edit, though the result would', () => {
+  it('reports a kept text that did not match the editor before the edit, though the result would', () => {
     const changes = ChangeSet.of({ from: 0, to: 1, insert: 'X' }, 3)
-    const result = applyEdit('X\r\nb', '', doc('a\nb'), changes, doc('X\nb'))
+    const result = applyEdit(kept('X\r\nb'), kept(''), doc('a\nb'), changes, doc('X\nb'))
     expect(result.error).toMatch(/before an edit/)
     expect(result.source).toBe('X\nb')
   })
 
   it('reports a result that does not match the editor after the edit', () => {
     const changes = ChangeSet.of({ from: 0, to: 1, insert: 'X' }, 3)
-    const result = applyEdit('a\r\nb', '', doc('a\nb'), changes, doc('X\nb'), () => 'Y\r\nb')
+    const result = applyEdit(kept('a\r\nb'), kept(''), doc('a\nb'), changes, doc('X\nb'), () => 'Y\r\nb')
     expect(result.error).toMatch(/laid onto/)
     expect(result.source).toBe('X\nb')
   })
 
   it('takes the bytes of the last load when the editor shows exactly its text again', () => {
-    const loaded = 'a\r\nb\nc'
+    const loaded = kept('a\r\nb\nc')
     const changes = ChangeSet.of({ from: 0, to: 6, insert: 'a\nb\nc' }, 6)
-    expect(applyEdit('a\r\nb\ncx', loaded, doc('a\nb\ncx'), changes, doc('a\nb\nc'))).toEqual({ source: loaded })
+    expect(applyEdit(kept('a\r\nb\ncx'), loaded, doc('a\nb\ncx'), changes, doc('a\nb\nc'))).toEqual(loaded)
   })
 })

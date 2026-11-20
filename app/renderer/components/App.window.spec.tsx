@@ -748,6 +748,11 @@ describe('the window: a file keeps its line endings when it is edited', () => {
       await settle()
       await w.type('\n=para typed')
       expect(await saved(w)).toBe('=head1 A\r\n\r\n=para b\r\n\r\n=para typed')
+      // Save, not only Save As, hands over the same bytes
+      await w.send('menu-file-save', {})
+      expect(w.platform.saveFile).toHaveBeenLastCalledWith(
+        expect.objectContaining({ content: '=head1 A\r\n\r\n=para b\r\n\r\n=para typed', saveAs: false }),
+      )
     } finally {
       w.unmount()
     }
