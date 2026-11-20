@@ -57,6 +57,15 @@ describe('the address of a path is the one Node gives', () => {
   })
 })
 
+describe('the root of a drive', () => {
+  // Node gives file:///C:// for C:\, which reads back as C:\\ (two separators); the root keeps one
+  it.each(['C:\\', 'C:/', 'c:\\'])('%j', path => {
+    const url = fileUrl(win32, path)!
+    expect(url).toBe(`file:///${path[0]}:/`)
+    expect(fileURLToPath(url, { windows: true })).toBe(`${path[0]}:\\`)
+  })
+})
+
 describe('no address for what is not an absolute path of a file', () => {
   it.each([
     [posix, ''],
