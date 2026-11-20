@@ -18,7 +18,6 @@ const posixPaths = [
   '/notes/a%20b/100%.mp4',
   '/notes/sub/',
   '/notes/a/../b/./c//d',
-  '/',
 ]
 const win32Paths = [
   'C:\\notes\\a b\\x.png',
@@ -57,13 +56,15 @@ describe('the address of a path is the one Node gives', () => {
   })
 })
 
-describe('the root of a drive', () => {
+describe('the root of a drive, and the POSIX root', () => {
   // Node gives file:///C:// for C:\, which reads back as C:\\ (two separators); the root keeps one
   it.each(['C:\\', 'C:/', 'c:\\'])('%j', path => {
     const url = fileUrl(win32, path)!
     expect(url).toBe(`file:///${path[0]}:/`)
     expect(fileURLToPath(url, { windows: true })).toBe(`${path[0]}:\\`)
   })
+  // Node on a Windows machine gives file://// for the POSIX root: it compares the last character with its own separator
+  it('"/"', () => expect(fileUrl(posix, '/')).toBe('file:///'))
 })
 
 describe('no address for what is not an absolute path of a file', () => {
