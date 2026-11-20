@@ -379,6 +379,9 @@ describe('the Tauri platform layer', () => {
     expect(platform.mediaUrl('file:///n/a b é 100% x%20y.mp4')).toBe('asset:/n/a b é 100% x%20y.mp4')
     expect(seen).toEqual(['/n/a b é 100% x%20y.mp4'])
     expect(platform.mediaUrl('https://x.org/a.mp4')).toBe('https://x.org/a.mp4')
+    // a Windows path too, with a drive or a share
+    expect(platform.mediaUrl('file://C:\\n\\a b #1 x%20y.mp4')).toBe('asset:C:\\n\\a b #1 x%20y.mp4')
+    expect(platform.mediaUrl('file://\\\\server\\share\\v.mp4')).toBe('asset:\\\\server\\share\\v.mp4')
   })
 
   it('the exports go to the shell commands: the HTML text to write_export, the PDF page and its path to export_pdf', async () => {

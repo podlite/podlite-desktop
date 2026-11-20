@@ -1,3 +1,4 @@
+import { fileURLToPath } from 'node:url'
 import { DirEntry, WatchRoot } from '../platform/types'
 import { IncludeShell, makeIncludeStore, pathToOpen, resolveFileLink, saveAsset } from './documents'
 import { makePaths } from './paths'
@@ -57,7 +58,7 @@ describe('file links', () => {
   })
   it('resolves a relative link for a Windows document', () => {
     expect(resolveFileLink(win32, 'file:sub/b.podlite', 'C:\\notes\\a.podlite', null)).toBe(
-      'file://C:\\notes\\sub\\b.podlite',
+      'file:///C:/notes/sub/b.podlite',
     )
   })
   it('expands ~ to the home folder when one is given', () => {
@@ -71,6 +72,55 @@ describe('file links', () => {
   it('leaves absolute and non-file links alone', () => {
     expect(resolveFileLink(posix, 'file:/etc/hosts', '/notes/a.podlite', null)).toBe('file:/etc/hosts')
     expect(resolveFileLink(posix, 'https://podlite.org', '/notes/a.podlite', null)).toBe('https://podlite.org')
+  })
+  it('reads the author text as a URL against the folder, file: kept in front', () => {
+    const at = (url: string, home: string | null = '/home/al') => resolveFileLink(posix, url, '/notes/a.podlite', home)
+    // where the shell opens it: the path of the address, without a query or a fragment
+    const opens = (url: string) => fileURLToPath(url, { windows: false })
+    expect(at('file:../c.podlite')).toBe('file:///c.podlite')
+    expect(at('file:a:b')).toBe('file:///notes/a:b')
+    expect(at('file:~/a:b')).toBe('file:///home/al/a:b')
+    expect(at('file:~')).toBe('file:///home/al/')
+    // on POSIX C: is an ordinary folder name
+    expect(at('file:C:/x')).toBe('file:///notes/C:/x')
+    expect(at('file:~/C:/x')).toBe('file:///home/al/C:/x')
+    // the author's %20 is a space, %2520 a literal %20; the text is not encoded again
+    expect(opens(at('file:a%20b.podlite'))).toBe('/notes/a b.podlite')
+    expect(opens(at('file:a%2520b.podlite'))).toBe('/notes/a%20b.podlite')
+    expect(opens(at('file:x y.podlite'))).toBe('/notes/x y.podlite')
+    // URL rules: # and ? end the path, %2e%2e is a .. segment
+    expect(opens(at('file:a#b/../c'))).toBe('/notes/a')
+    expect(opens(at('file:a?q#f'))).toBe('/notes/a')
+    expect(opens(at('file:a/%2e%2e/../b'))).toBe('/b')
+    // a text a URL cannot read is left as written, without an exception
+    expect(at('file:\\\\bad host\\share\\x')).toBe('file:\\\\bad host\\share\\x')
+  })
+  it('makes the address of the folder from its path, whatever the folder is called', () => {
+    expect(resolveFileLink(posix, 'file:b', '/no%20tes #1/a.podlite', null)).toBe('file:///no%2520tes%20%231/b')
+    expect(resolveFileLink(win32, 'file:b', '\\\\?\\C:\\notes\\a.podlite', null)).toBe('file:///C:/notes/b')
+    expect(resolveFileLink(win32, 'file:sub\\b.podlite', 'C:\\no tes\\a.podlite', null)).toBe(
+      'file:///C:/no%20tes/sub/b.podlite',
+    )
+    expect(resolveFileLink(win32, 'file:b', '\\\\server\\share\\notes\\a.podlite', null)).toBe(
+      'file://server/share/notes/b',
+    )
+    // URL rules again: .. may go above the share
+    expect(resolveFileLink(win32, 'file:../../x', '\\\\server\\share\\notes\\a.podlite', null)).toBe('file://server/x')
+    expect(resolveFileLink(win32, 'file:~\\x', 'C:\\notes\\a.podlite', 'C:\\Users\\al')).toBe('file:///C:/Users/al/x')
+  })
+  it('leaves a link of a document not saved yet as written', () => {
+    expect(resolveFileLink(posix, 'file:b.podlite', '', null)).toBe('file:b.podlite')
+  })
+  it('leaves the author own absolute file: addresses exactly as written', () => {
+    for (const url of ['file:/notes/a%20b.podlite#part', 'file:///C:/x', 'file://server/share/a', 'file:/n/a%2520b'])
+      expect(resolveFileLink(posix, url, '/notes/a.podlite', '/home/al')).toBe(url)
+    for (const url of ['file:C:/x', 'file:C:\\x', 'file:///C:/x', 'file://server/share/a'])
+      expect(resolveFileLink(win32, url, 'C:\\notes\\a.podlite', null)).toBe(url)
+  })
+  it('keeps the raw path of a picture on Windows, as its readers take it', () => {
+    for (const name of ['a b.png', 'a%20b.png', 'a#b.png', '\u03b4\u03bf\u03ba.png'])
+      expect(pathToOpen(win32, `media\\${name}`, 'C:\\notes\\a.podlite').path).toBe(`file://C:\\notes\\media\\${name}`)
+    expect(pathToOpen(win32, 'x.png', '\\\\server\\share\\a.podlite').path).toBe('file://\\\\server\\share\\x.png')
   })
   it('turns an image path into a file url next to the document', () => {
     expect(pathToOpen(posix, 'media/a.png', '/notes/a.podlite')).toEqual({

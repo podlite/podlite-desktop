@@ -16,6 +16,14 @@ describe('makeImageResolver', () => {
     expect(images.pending()).toBe(0)
   })
 
+  it('a Windows picture is read by its raw path, nothing decoded', async () => {
+    const read = vi.fn(() => Promise.resolve('data:image/png;base64,AAAA'))
+    const images = makeImageResolver(read)
+    await images.imageSrc('file://C:\\n\\a b #1 x%20y.png')
+    await images.imageSrc('file://\\\\server\\share\\p.png')
+    expect(read.mock.calls).toEqual([['C:\\n\\a b #1 x%20y.png'], ['\\\\server\\share\\p.png']])
+  })
+
   it('a picture that could not be read keeps its address', async () => {
     const images = makeImageResolver(() => Promise.resolve(null))
     expect(await images.imageSrc('file:///docs/missing.png')).toBe('file:///docs/missing.png')

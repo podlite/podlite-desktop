@@ -49,24 +49,44 @@ enum Target {
     Web(String),
 }
 
-// A file: address as the interface writes it: file:///notes/a b.podlite, file:/etc/hosts, or a Windows path as is
-// (file://C:\notes\a.podlite); escapes such as %20 are decoded. One the interface could not resolve (relative,
+// A file: address as the interface writes it: file:///notes/a%20b.podlite, file:///C:/notes/a.podlite,
+// file://server/share/a.podlite (a Windows share), or as an author wrote it: file:/etc/hosts, a Windows path as is
+// (file://C:\notes\a.podlite). Escapes such as %20 are decoded, once. One the interface could not resolve (relative,
 // or ~ without a home folder) gives nothing to open.
 fn target_of(url: &str) -> Option<Target> {
     let Some(rest) = url.strip_prefix("file:") else {
         return Some(Target::Web(url.to_string()));
     };
+    let shared = rest.starts_with("//");
     let rest = rest.strip_prefix("//").unwrap_or(rest);
     let bytes = rest.as_bytes();
     let posix = rest.starts_with('/');
     let drive = bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':';
     if !posix && !drive {
-        return None;
+        return if shared { share_of(url) } else { None };
     }
     let slashed = rest.replace('\\', "/");
     let url = Url::parse(&format!("file://{}{slashed}", if drive { "/" } else { "" })).ok()?;
     // to_file_path reads the address for the system the shell runs on
     url.to_file_path().ok().map(Target::File)
+}
+
+// A share's address on Windows: \\server\share\…, the server under the name the user knows (a URL writes a name
+// outside ASCII in punycode, and to_file_path keeps it so). Elsewhere a share has no path.
+#[cfg(windows)]
+fn share_of(url: &str) -> Option<Target> {
+    let parsed = Url::parse(url).ok()?;
+    let host = parsed.host_str()?.to_string();
+    let path = parsed.to_file_path().ok()?;
+    let rest = path.to_string_lossy().strip_prefix(&format!(r"\\{host}"))?.to_string();
+    let (name, known) = idna::domain_to_unicode(&host);
+    let name = if known.is_ok() { name } else { host };
+    Some(Target::File(PathBuf::from(format!(r"\\{name}{rest}"))))
+}
+
+#[cfg(not(windows))]
+fn share_of(_url: &str) -> Option<Target> {
+    None
 }
 
 fn open_outside(app: &AppHandle, url: &str) -> Result<(), String> {
@@ -933,12 +953,21 @@ mod tests {
         assert_eq!(serde_json::to_value(SaveResult::Canceled).unwrap(), serde_json::json!({ "status": "canceled" }));
     }
 
+    // a path of the system the shell runs on: a POSIX address has no path on Windows (no drive)
+    #[cfg(not(windows))]
     #[test]
-    fn a_file_address_opens_its_path_and_anything_else_the_browser() {
+    fn a_file_address_opens_its_path() {
         assert_eq!(target_of("file:///notes/a%20b.podlite"), Some(Target::File("/notes/a b.podlite".into())));
         assert_eq!(target_of("file:///notes/a b.podlite"), Some(Target::File("/notes/a b.podlite".into())));
         assert_eq!(target_of("file:/etc/hosts"), Some(Target::File("/etc/hosts".into())));
         assert_eq!(target_of("file:///n/100%25.podlite"), Some(Target::File("/n/100%.podlite".into())));
+        // decoded once: %2520 is a literal %20 in the name
+        assert_eq!(target_of("file:///n/a%2520b.podlite"), Some(Target::File("/n/a%20b.podlite".into())));
+        assert_eq!(target_of("file://server/share/a.podlite"), None);
+    }
+
+    #[test]
+    fn anything_else_goes_to_the_browser_and_an_unresolved_link_nowhere() {
         assert_eq!(target_of("file:~/x.podlite"), None);
         assert_eq!(target_of("file:b.podlite"), None);
         assert_eq!(
@@ -950,8 +979,29 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
-    fn a_windows_path_as_the_interface_writes_it() {
+    fn a_windows_address_opens_its_path() {
         assert_eq!(target_of("file://C:\\notes\\a b.podlite"), Some(Target::File("C:\\notes\\a b.podlite".into())));
+        assert_eq!(target_of("file:///C:/notes/a%20b.podlite"), Some(Target::File("C:\\notes\\a b.podlite".into())));
+        assert_eq!(target_of("file:///C:/n/a%2520b.podlite"), Some(Target::File("C:\\n\\a%20b.podlite".into())));
+        assert_eq!(
+            target_of("file://server/share/a%20b.podlite"),
+            Some(Target::File(r"\\server\share\a b.podlite".into()))
+        );
+        // the server's own name, not its punycode
+        assert_eq!(target_of("file://xn--mller-kva/share/a"), Some(Target::File("\\\\m\u{fc}ller\\share\\a".into())));
+        assert_eq!(target_of("file:///notes/a.podlite"), None);
+    }
+
+    // the document's folder after a save is canonical (\\?\C:\…); the window takes the prefix off and writes the
+    // address, and the shell opens the same folder
+    #[cfg(windows)]
+    #[test]
+    fn the_address_of_a_saved_documents_folder_opens_that_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let canonical = std::fs::canonicalize(dir.path()).unwrap();
+        let plain = canonical.to_string_lossy().strip_prefix(r"\\?\").unwrap().to_string();
+        let url = Url::from_file_path(&plain).unwrap();
+        assert_eq!(target_of(url.as_str()), Some(Target::File(PathBuf::from(&plain))));
     }
 
     #[test]
