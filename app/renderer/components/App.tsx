@@ -38,7 +38,7 @@ import { windowTitle } from '../title'
 import { listenForShortcuts } from '../menu-keys'
 import { startMediaProbe } from '../media-probe'
 import { replaceVideos } from '../utils/pdf-video'
-import { applyEdit, Loaded, toLF } from '../utils/line-endings'
+import { applyEdit, kept, Loaded } from '../utils/line-endings'
 import { EditorView, ViewUpdate } from '@codemirror/view'
 import { StateEffect } from '@codemirror/state'
 import { DiskChange } from '../../platform/types'
@@ -343,10 +343,10 @@ export const prepareHTML = (
 }
 
 const App = () => {
-  // the file's text with its own line endings (the editor holds it with LF); edits are laid onto it as they happen
-  const textRef = React.useRef('')
-  // the bytes of the text last put in the window as a file's own
-  const loadedRef = React.useRef('')
+  // the file's text with its own line endings, and with LF as the editor holds it; edits are laid onto it as they happen
+  const keptRef = React.useRef(kept(''))
+  // the text last put in the window as a file's own
+  const loadedRef = React.useRef(kept(''))
   const [text, updateText] = useState('')
   // the user's edits: each one counts, so a save can tell whether the text it sent is still the text in the window
   const revisionRef = React.useRef(0)
@@ -442,9 +442,10 @@ const App = () => {
   const applyText = React.useCallback(
     (content: string, fromDisk: boolean) => {
       const savedCursor = editorStateRef.current.cursorOffset ?? 0
-      const shown = toLF(content)
-      textRef.current = content
-      loadedRef.current = content
+      const load = kept(content)
+      const shown = load.shown
+      keptRef.current = load
+      loadedRef.current = load
       // the editor first: a render React does on the state below runs the value prop's sync, which must find the
       // document already loaded
       const view = editorComponentRef.current?.editor?.current?.view
@@ -471,7 +472,7 @@ const App = () => {
   const sessionRef = React.useRef<DocumentSession>()
   if (!sessionRef.current) {
     sessionRef.current = makeDocumentSession(getPlatform(), {
-      text: () => textRef.current,
+      text: () => keptRef.current.source,
       revision: () => revisionRef.current,
       isDirty: () => isTextChangedRef.current,
       filePath: () => filePathRef.current,
@@ -648,7 +649,7 @@ const App = () => {
       })
       if (canceled || !filePath1) return
       try {
-        const html = exportedHtml(await prepareHTML(exportSource(toLF(textRef.current)), filePath))
+        const html = exportedHtml(await prepareHTML(exportSource(keptRef.current.shown), filePath))
         await getPlatform().writeTextFile(filePath1, html)
       } catch (error) {
         await exportFailed(filePath1, error)
@@ -669,7 +670,7 @@ const App = () => {
       if (canceled || !filePath1) return
       try {
         // the engine prints no frame of a video: on the PDF path it becomes a frame with its name
-        const html = await prepareHTML(toLF(textRef.current), filePath)
+        const html = await prepareHTML(keptRef.current.shown, filePath)
         const page = import.meta.env.VITE_PODLITE_RED === 'pdf-video' ? html : replaceVideos(html)
         // the shell prints the page and writes the file itself: a window closed meanwhile does not lose it
         await getPlatform().exportPdf(page, filePath1)
@@ -867,13 +868,19 @@ const App = () => {
         for (const tr of update.transactions) {
           const loaded = tr.annotation(Loaded)
           if (loaded !== undefined) {
-            textRef.current = loaded
+            keptRef.current = loaded === loadedRef.current.source ? loadedRef.current : kept(loaded)
             continue
           }
           if (!tr.docChanged) continue
-          const next = applyEdit(textRef.current, loadedRef.current, tr.startState.doc, tr.changes, tr.newDoc)
-          if (next.error) console.error(`Line endings: ${next.error}; the text is kept with LF line endings`)
-          textRef.current = next.source
+          const { error, ...next } = applyEdit(
+            keptRef.current,
+            loadedRef.current,
+            tr.startState.doc,
+            tr.changes,
+            tr.newDoc,
+          )
+          if (error) console.error(`Line endings: ${error}; the text is kept with LF line endings`)
+          keptRef.current = next
           revisionRef.current++
           edited = true
         }
