@@ -815,11 +815,11 @@ describe('the window: a file keeps its line endings when it is edited', () => {
     const { Loaded } = await import('../utils/line-endings')
     const w = await mountWindow()
     try {
-      await w.send('file', offer('old'))
+      await w.send('file', offer('o\r\nld'))
       await settle()
       await act(async () => {
         const load = view().state.update({
-          changes: { from: 0, to: 3, insert: 'a\nb' },
+          changes: { from: 0, to: 4, insert: 'a\nb' },
           annotations: Loaded.of('a\r\nb'),
         })
         const typed = load.state.update({ changes: { from: 3, insert: 'x' }, userEvent: 'input.type' })
@@ -836,6 +836,11 @@ describe('the window: a file keeps its line endings when it is edited', () => {
         view().dispatch([typed, load])
       })
       expect(await saved(w)).toBe('c\rd')
+      // that load is the last one now: the text of the file loaded first is an edit, laid with the lone CR of this one
+      await act(async () => {
+        view().dispatch({ changes: { from: 0, to: view().state.doc.length, insert: 'o\nld' } })
+      })
+      expect(await saved(w)).toBe('o\rld')
     } finally {
       w.unmount()
     }
