@@ -80,6 +80,7 @@ pub fn write_atomically(path: &Path, bytes: &[u8]) -> io::Result<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
 
     fn leftovers(dir: &Path) -> Vec<String> {
@@ -103,6 +104,8 @@ mod tests {
         assert!(leftovers(dir.path()).is_empty());
     }
 
+    // permissions and links as unix sets them
+    #[cfg(unix)]
     #[test]
     fn a_folder_without_write_access_refuses_and_keeps_the_old_file() {
         let dir = tempfile::tempdir().unwrap();
@@ -116,6 +119,8 @@ mod tests {
         assert!(leftovers(dir.path()).is_empty());
     }
 
+    // permissions and links as unix sets them
+    #[cfg(unix)]
     #[test]
     fn a_read_only_file_is_refused_as_a_write_in_place_would_be() {
         let dir = tempfile::tempdir().unwrap();
@@ -126,6 +131,8 @@ mod tests {
         assert_eq!(fs::read(&path).unwrap(), b"old bytes");
     }
 
+    // permissions and links as unix sets them
+    #[cfg(unix)]
     #[test]
     fn the_mode_of_the_old_file_is_kept() {
         let dir = tempfile::tempdir().unwrap();
@@ -136,6 +143,8 @@ mod tests {
         assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o640);
     }
 
+    // permissions and links as unix sets them
+    #[cfg(unix)]
     #[test]
     fn a_link_stays_a_link_and_the_file_it_points_to_is_saved() {
         let dir = tempfile::tempdir().unwrap();

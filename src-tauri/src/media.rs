@@ -376,6 +376,8 @@ mod tests {
         assert!(!media.join("shot.png").exists(), "no picture is written past a temporary that stayed");
     }
 
+    // permissions as unix sets them
+    #[cfg(unix)]
     #[test]
     fn a_folder_that_cannot_be_written_refuses_and_leaves_what_was_there() {
         use std::os::unix::fs::PermissionsExt;
@@ -407,14 +409,17 @@ mod tests {
         assert_eq!(find_in_media(&media, "p.png", b"XXXX").unwrap(), Some(media.join("a/p.png")), "the first by path");
         assert_eq!(find_in_media(&media, "q.png", b"XXXX").unwrap(), None, "another name");
         // a same-named file of another size is passed over by its size, not read: one that cannot be read shows it
-        use std::os::unix::fs::PermissionsExt;
-        // (it comes first by its path, so the search meets it before the match)
-        fs::create_dir_all(media.join("0")).unwrap();
-        fs::write(media.join("0/p.png"), b"unreadable and longer").unwrap();
-        fs::set_permissions(media.join("0/p.png"), fs::Permissions::from_mode(0o000)).unwrap();
-        let found = find_in_media(&media, "p.png", b"XXXX");
-        fs::set_permissions(media.join("0/p.png"), fs::Permissions::from_mode(0o644)).unwrap();
-        assert_eq!(found.unwrap(), Some(media.join("a/p.png")));
+        // (unix permissions; it comes first by its path, so the search meets it before the match)
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::create_dir_all(media.join("0")).unwrap();
+            fs::write(media.join("0/p.png"), b"unreadable and longer").unwrap();
+            fs::set_permissions(media.join("0/p.png"), fs::Permissions::from_mode(0o000)).unwrap();
+            let found = find_in_media(&media, "p.png", b"XXXX");
+            fs::set_permissions(media.join("0/p.png"), fs::Permissions::from_mode(0o644)).unwrap();
+            assert_eq!(found.unwrap(), Some(media.join("a/p.png")));
+        }
     }
 
     // On a disk image without hard links and without the exclusive rename, as a USB stick formatted exFAT:
