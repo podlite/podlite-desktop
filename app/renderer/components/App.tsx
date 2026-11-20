@@ -38,7 +38,8 @@ import { windowTitle } from '../title'
 import { listenForShortcuts } from '../menu-keys'
 import { startMediaProbe } from '../media-probe'
 import { replaceVideos } from '../utils/pdf-video'
-import { EditorView } from '@codemirror/view'
+import { applyEdit, Loaded, toLF } from '../utils/line-endings'
+import { EditorView, ViewUpdate } from '@codemirror/view'
 import { StateEffect } from '@codemirror/state'
 import { DiskChange } from '../../platform/types'
 import { ImageResolver, makeImageResolver } from '../utils/image-src'
@@ -342,13 +343,13 @@ export const prepareHTML = (
 }
 
 const App = () => {
+  // the file's text with its own line endings (the editor holds it with LF); edits are laid onto it as they happen
   const textRef = React.useRef('')
+  // the bytes of the text last put in the window as a file's own
+  const loadedRef = React.useRef('')
   const [text, updateText] = useState('')
   // the user's edits: each one counts, so a save can tell whether the text it sent is still the text in the window
   const revisionRef = React.useRef(0)
-  // The text the window last put in the editor itself, as CodeMirror holds it (LF). The editor calls onChange a frame
-  // after a change, so the call that brings exactly this text back is the window's own change, not an edit.
-  const appliedRef = React.useRef<string | null>(null)
   const [filePath, setFilePath] = useState('')
   const [fileType, setFileType] = useState<'podlite' | 'markdown'>('podlite')
   const [isPreviewMode, setPreviewMode] = useState(false)
@@ -434,21 +435,28 @@ const App = () => {
     return () => scroller.removeEventListener('scroll', onScroll)
   })
 
-  // A file's text goes in as the file's own, not as an edit. CodeMirror shows the text with LF; the window keeps the
-  // string as read, so a CRLF file is saved as it came until it is edited. The editor's view is changed directly, so
-  // the text goes in even when it equals what React already holds.
+  // A file's text goes in as the file's own, not as an edit: the window keeps the bytes as read, the editor gets the
+  // text with LF. The editor's view is changed directly, with the bytes on the transaction, and always, even when only
+  // the line endings differ; the value prop follows only the loads, never the typing, so its late copy of a load is the
+  // only thing the editor can lay over an edit, and applyEdit keeps that load's bytes then.
   const applyText = React.useCallback(
     (content: string, fromDisk: boolean) => {
       const savedCursor = editorStateRef.current.cursorOffset ?? 0
+      const shown = toLF(content)
       textRef.current = content
-      updateText(content)
-      setDirty(false)
+      loadedRef.current = content
+      // the editor first: a render React does on the state below runs the value prop's sync, which must find the
+      // document already loaded
       const view = editorComponentRef.current?.editor?.current?.view
-      const shown = content.replace(/\r\n?/g, '\n')
-      if (view && view.state.doc.toString() !== shown) {
-        appliedRef.current = shown
-        view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: content } })
+      if (view) {
+        const same = view.state.doc.toString() === shown
+        view.dispatch({
+          changes: same ? undefined : { from: 0, to: view.state.doc.length, insert: shown },
+          annotations: Loaded.of(content),
+        })
       }
+      updateText(shown)
+      setDirty(false)
       if (fromDisk && view) {
         // the cursor stays where it was, as far as the new text reaches
         requestAnimationFrame(() => {
@@ -640,7 +648,7 @@ const App = () => {
       })
       if (canceled || !filePath1) return
       try {
-        const html = exportedHtml(await prepareHTML(exportSource(textRef.current), filePath))
+        const html = exportedHtml(await prepareHTML(exportSource(toLF(textRef.current)), filePath))
         await getPlatform().writeTextFile(filePath1, html)
       } catch (error) {
         await exportFailed(filePath1, error)
@@ -661,7 +669,7 @@ const App = () => {
       if (canceled || !filePath1) return
       try {
         // the engine prints no frame of a video: on the PDF path it becomes a frame with its name
-        const html = await prepareHTML(textRef.current, filePath)
+        const html = await prepareHTML(toLF(textRef.current), filePath)
         const page = import.meta.env.VITE_PODLITE_RED === 'pdf-video' ? html : replaceVideos(html)
         // the shell prints the page and writes the file itself: a window closed meanwhile does not lose it
         await getPlatform().exportPdf(page, filePath1)
@@ -852,13 +860,24 @@ const App = () => {
       ref={editorComponentRef}
       onCreateEditor={spellingOn}
       language={fileType}
-      onChange={(content: string) => {
-        const own = appliedRef.current
-        appliedRef.current = null
-        if (content === own) return
-        revisionRef.current++
-        textRef.current = content
-        if (!isTextChangedRef.current) setDirty(true)
+      onUpdate={(update: ViewUpdate) => {
+        // in the editor's transaction itself, transaction by transaction: a load sets the bytes, anything else that
+        // changes the document is an edit; the refs first, then React
+        let edited = false
+        for (const tr of update.transactions) {
+          const loaded = tr.annotation(Loaded)
+          if (loaded !== undefined) {
+            textRef.current = loaded
+            continue
+          }
+          if (!tr.docChanged) continue
+          const next = applyEdit(textRef.current, loadedRef.current, tr.startState.doc, tr.changes, tr.newDoc)
+          if (next.error) console.error(`Line endings: ${next.error}; the text is kept with LF line endings`)
+          textRef.current = next.source
+          revisionRef.current++
+          edited = true
+        }
+        if (edited && !isTextChangedRef.current) setDirty(true)
       }}
       onOpenLink={(url: string) =>
         getPlatform().openUrl(editorLinkToOpen(getPaths(), url, filePath, getPlatform().homeDir()))

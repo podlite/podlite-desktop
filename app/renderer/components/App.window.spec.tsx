@@ -714,3 +714,284 @@ describe('the window: offers kept by the shell, and the start', () => {
     }
   })
 })
+
+describe('the window: a file keeps its line endings when it is edited', () => {
+  const offer = (content: string, offerId = 1, filePath = '/n/doc.podlite') => ({
+    content,
+    filePath,
+    fileType: 'podlite',
+    offerId,
+  })
+  // what the window would write: the text it hands to a Save As (cancelled, so nothing else changes)
+  const saved = async (w: { send: (channel: string, payload?: unknown) => Promise<void>; platform: Platform }) => {
+    await w.send('menu-file-save-as', {})
+    const calls = (w.platform.saveFile as any).mock.calls
+    return calls[calls.length - 1][0].content as string
+  }
+  const view = () => EditorView.findFromDOM(document.querySelector('.cm-editor') as HTMLElement)!
+  const unsaved = () => (window as any).__podliteHasUnsavedChanges
+  // a check that finds the kept text out of step with the editor says so on the console: here that is a failure (other
+  // errors, such as React's warnings while an export draws, are not this check's)
+  let error: ReturnType<typeof vi.spyOn>
+  beforeEach(() => {
+    error = vi.spyOn(console, 'error')
+  })
+  afterEach(() => {
+    expect(error.mock.calls.filter(call => String(call[0]).startsWith('Line endings:'))).toEqual([])
+    error.mockRestore()
+  })
+
+  it('a CRLF file stays CRLF with the typed text', async () => {
+    const w = await mountWindow()
+    try {
+      await w.send('file', offer('=head1 A\r\n\r\n=para b\r\n'))
+      await settle()
+      await w.type('\n=para typed')
+      expect(await saved(w)).toBe('=head1 A\r\n\r\n=para b\r\n\r\n=para typed')
+    } finally {
+      w.unmount()
+    }
+  })
+
+  it('a file with mixed line endings keeps the ones not touched, byte for byte', async () => {
+    const w = await mountWindow()
+    try {
+      await w.send('file', offer('one\ntwo\r\nthree\rfour'))
+      await settle()
+      await act(async () => {
+        view().dispatch({ changes: { from: 4, insert: 'TWO ' }, userEvent: 'input.type' })
+      })
+      await settle()
+      expect(await saved(w)).toBe('one\nTWO two\r\nthree\rfour')
+    } finally {
+      w.unmount()
+    }
+  })
+
+  it('an edit counts at once, before the frame in which the editor reports it', async () => {
+    const w = await mountWindow()
+    try {
+      await w.send('file', offer('a\r\nb'))
+      await settle()
+      await act(async () => {
+        view().dispatch({ changes: { from: 3, insert: 'x' }, userEvent: 'input.type' })
+        view().dispatch({ changes: { from: 4, insert: 'y' }, userEvent: 'input.type' })
+      })
+      expect(unsaved()).toBe(true)
+      expect(await saved(w)).toBe('a\r\nbxy')
+    } finally {
+      w.unmount()
+    }
+  })
+
+  it('a disk change right after an edit, before its frame, asks instead of taking the disk text', async () => {
+    const showMessageBox = vi.fn(() => Promise.resolve({ response: 1 }))
+    const w = await mountWindow({
+      showMessageBox,
+      documentOpened: vi.fn(() => Promise.resolve({ generation: 1, version: 0 })),
+    })
+    try {
+      await w.send('file', offer('one\r\n', 1, '/n/a.podlite'))
+      await settle()
+      await act(async () => {
+        view().dispatch({ changes: { from: 4, insert: 'mine' }, userEvent: 'input.type' })
+      })
+      await w.send('file-changed-on-disk', { content: 'theirs', filePath: '/n/a.podlite', generation: 1, version: 1 })
+      await settle()
+      expect(showMessageBox).toHaveBeenCalledTimes(1)
+      expect(w.editorText()).toBe('one\nmine')
+      expect(await saved(w)).toBe('one\r\nmine')
+    } finally {
+      w.unmount()
+    }
+  })
+
+  it('a load and an edit in one update, in either order, each take their part', async () => {
+    const { Loaded } = await import('../utils/line-endings')
+    const w = await mountWindow()
+    try {
+      await w.send('file', offer('old'))
+      await settle()
+      await act(async () => {
+        const load = view().state.update({
+          changes: { from: 0, to: 3, insert: 'a\nb' },
+          annotations: Loaded.of('a\r\nb'),
+        })
+        const typed = load.state.update({ changes: { from: 3, insert: 'x' }, userEvent: 'input.type' })
+        view().dispatch([load, typed])
+      })
+      expect(unsaved()).toBe(true)
+      expect(await saved(w)).toBe('a\r\nbx')
+      await act(async () => {
+        const typed = view().state.update({ changes: { from: 0, insert: 'y' }, userEvent: 'input.type' })
+        const load = typed.state.update({
+          changes: { from: 0, to: typed.state.doc.length, insert: 'c\nd' },
+          annotations: Loaded.of('c\rd'),
+        })
+        view().dispatch([typed, load])
+      })
+      expect(await saved(w)).toBe('c\rd')
+    } finally {
+      w.unmount()
+    }
+  })
+
+  it('a file read again that differs only in its line endings is saved with the new ones, and is not unsaved', async () => {
+    const w = await mountWindow({ documentOpened: vi.fn(() => Promise.resolve({ generation: 1, version: 0 })) })
+    try {
+      await w.send('file', offer('a\nb', 1, '/n/a.podlite'))
+      await settle()
+      await w.send('file-changed-on-disk', { content: 'a\r\nb', filePath: '/n/a.podlite', generation: 1, version: 1 })
+      await settle()
+      expect(unsaved()).toBe(false)
+      expect(await saved(w)).toBe('a\r\nb')
+    } finally {
+      w.unmount()
+    }
+  })
+
+  it('a late copy of the loaded text laid over the whole document keeps the bytes of the load', async () => {
+    const w = await mountWindow()
+    try {
+      await w.send('file', offer('a\r\nb\nc'))
+      await settle()
+      await w.type('x')
+      // what the editor's sync of its value prop does when it runs after newer typing
+      await act(async () => {
+        view().dispatch({ changes: { from: 0, to: view().state.doc.length, insert: 'a\nb\nc' } })
+      })
+      await settle()
+      expect(w.editorText()).toBe('a\nb\nc')
+      expect(await saved(w)).toBe('a\r\nb\nc')
+    } finally {
+      w.unmount()
+    }
+  })
+
+  it('a CRLF file saved as another without an edit keeps its bytes, and so does one with mixed endings', async () => {
+    const w = await mountWindow()
+    try {
+      await w.send('file', offer('a\r\nb\nc\r'))
+      await settle()
+      expect(await saved(w)).toBe('a\r\nb\nc\r')
+    } finally {
+      w.unmount()
+    }
+  })
+
+  it('pasted CRLF text takes the line ending of the file', async () => {
+    const w = await mountWindow()
+    try {
+      await w.send('file', offer('a\nb'))
+      await settle()
+      await act(async () => {
+        view().focus()
+        view().dispatch({ selection: { anchor: 1 } })
+        const paste = new Event('paste', { bubbles: true, cancelable: true })
+        Object.defineProperty(paste, 'clipboardData', {
+          value: {
+            getData: (type: string) => (type === 'text/plain' ? 'p\r\nq' : ''),
+            types: ['text/plain'],
+            files: [],
+            items: [],
+          },
+        })
+        view().contentDOM.dispatchEvent(paste)
+      })
+      await settle()
+      expect(w.editorText()).toBe('ap\nq\nb')
+      expect(await saved(w)).toBe('ap\nq\nb')
+    } finally {
+      w.unmount()
+    }
+  })
+
+  it('undo and redo keep the line endings of the file', async () => {
+    const { undo, redo, isolateHistory } = await import('@codemirror/commands')
+    const w = await mountWindow()
+    // each typing its own step of the history (typing close in time would join it, and the load, into one)
+    const typeStep = async (from: number, insert: string) => {
+      await act(async () => {
+        view().dispatch({ changes: { from, insert }, userEvent: 'input.type', annotations: isolateHistory.of('full') })
+      })
+      await settle()
+    }
+    try {
+      await w.send('file', offer('a\r\nb'))
+      await settle()
+      await typeStep(3, 'x')
+      await typeStep(4, '\nc')
+      expect(await saved(w)).toBe('a\r\nbx\r\nc')
+      await act(async () => {
+        undo(view())
+      })
+      expect(await saved(w)).toBe('a\r\nbx')
+      await act(async () => {
+        redo(view())
+      })
+      expect(await saved(w)).toBe('a\r\nbx\r\nc')
+    } finally {
+      w.unmount()
+    }
+  })
+
+  it('after a Save As that went through, the next edit keeps the line endings', async () => {
+    const saveFile = vi.fn(() =>
+      Promise.resolve({ status: 'saved' as const, filePath: '/n/b.podlite', generation: 1, version: 1 }),
+    )
+    const w = await mountWindow({ saveFile })
+    try {
+      await w.send('file', offer('a\r\nb'))
+      await settle()
+      await w.type('x')
+      await w.send('menu-file-save-as', {})
+      await settle()
+      await w.type('\ny')
+      expect(await saved(w)).toBe('a\r\nbx\r\ny')
+    } finally {
+      w.unmount()
+    }
+  })
+
+  it('a new document gets LF', async () => {
+    const w = await mountWindow()
+    try {
+      await w.type('a\nb')
+      expect(await saved(w)).toBe('a\nb')
+    } finally {
+      w.unmount()
+    }
+  })
+
+  it.each([
+    ['CRLF', '=para one\r\n\r\n=para two\r\n'],
+    ['lone CR', '=para one\r\r=para two\r'],
+  ])(
+    'the export of a %s file, before and after an edit, is the export of the same text with LF',
+    async (_name, text) => {
+      const exported = async (content: string, edit: boolean) => {
+        const exportPdf = vi.fn((_html: string, _path: string) => Promise.resolve())
+        const writeTextFile = vi.fn((_path: string, _text: string) => Promise.resolve())
+        const showSaveDialog = vi.fn()
+        showSaveDialog
+          .mockReturnValueOnce(Promise.resolve({ canceled: false, filePath: '/out/doc.pdf' }))
+          .mockReturnValueOnce(Promise.resolve({ canceled: false, filePath: '/out/doc.html' }))
+        const w = await mountWindow({ showSaveDialog, exportPdf, writeTextFile })
+        try {
+          await w.send('file', offer(content))
+          await settle()
+          if (edit) await w.type('\n=para three')
+          await w.send('exportPdf', {})
+          await drain(() => exportPdf.mock.calls.length > 0)
+          await w.send('exportHtml', {})
+          await drain(() => writeTextFile.mock.calls.length > 0)
+          return [exportPdf.mock.calls[0][0], writeTextFile.mock.calls[0][1]]
+        } finally {
+          w.unmount()
+        }
+      }
+      const lf = text.replace(/\r\n?/g, '\n')
+      for (const edit of [false, true]) expect(await exported(text, edit)).toEqual(await exported(lf, edit))
+    },
+  )
+})
