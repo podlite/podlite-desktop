@@ -259,7 +259,7 @@ export const makePaths = (
     return c === p || c.startsWith(p + sep)
   }
 
-  return { sep, root, isAbsolute, normalize, join, resolve, dirname, basename, extname, stem, relative, isInside }
+  return { kind, sep, root, isAbsolute, normalize, join, resolve, dirname, basename, extname, stem, relative, isInside }
 }
 
 export type Paths = ReturnType<typeof makePaths>

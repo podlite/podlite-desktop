@@ -103,7 +103,7 @@ describe('a link opened from the editor', () => {
   it('is resolved as the same link in the preview: next to the document, ~ in the home folder', () => {
     expect(editorLinkToOpen(posix, 'file:b.podlite', '/notes/a.podlite', '/home/al')).toBe('file:///notes/b.podlite')
     expect(editorLinkToOpen(posix, 'file:~/x y.podlite', '/notes/a.podlite', '/home/al')).toBe(
-      'file:///home/al/x y.podlite',
+      'file:///home/al/x%20y.podlite',
     )
     expect(editorLinkToOpen(posix, 'notes|file:../c.podlite', '/notes/a.podlite', '/home/al')).toBe('file:///c.podlite')
     expect(editorLinkToOpen(posix, 'https://podlite.org', '/notes/a.podlite', '/home/al')).toBe('https://podlite.org')

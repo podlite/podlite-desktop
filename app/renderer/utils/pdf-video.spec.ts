@@ -8,6 +8,8 @@ describe('a video in the PDF', () => {
     expect(videoName('file:///d/a%2Fb.mp4').name).toBe('a%2Fb.mp4')
     expect(videoName('file:///d/動画.mov').name).toBe('動画.mov')
     expect(videoName('file://C:\\docs\\media\\clip.mp4').name).toBe('clip.mp4')
+    expect(videoName('file://C:\\docs\\clip%20one #1.mp4').name).toBe('clip%20one #1.mp4')
+    expect(videoName('file://\\\\server\\share\\v.mp4').name).toBe('v.mp4')
   })
 
   it('a web video shows its decoded name, and the name as it is when it cannot be decoded', () => {

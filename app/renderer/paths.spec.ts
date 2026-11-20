@@ -113,8 +113,11 @@ describe.each(TOKENS)('%s paths agree with Node on every combination of parts', 
   it('join', () => expect(mismatches(p => [paths.join(p, 'x'), ref.join(p, 'x')])).toEqual([]))
 })
 
+// the working directory as Node's POSIX functions see it: on Windows that is the current folder without its drive and
+// with forward slashes, not process.cwd() itself
+const posixCwd = () => nodePath.posix.resolve()
 const pathsOf = (ref: typeof nodePath.posix) =>
-  ref === nodePath.win32 ? makePaths('win32', () => 'D:\\work') : makePaths('posix', () => process.cwd())
+  ref === nodePath.win32 ? makePaths('win32', () => 'D:\\work') : makePaths('posix', posixCwd)
 
 describe('resolve and relative agree with Node for absolute bases', () => {
   it.each(absolutePairs)('resolve %p %p', (base, rel, ref) =>
@@ -127,7 +130,7 @@ describe('resolve and relative agree with Node for absolute bases', () => {
 })
 
 describe('resolve agrees with Node, working directory included', () => {
-  const posix = makePaths('posix', () => process.cwd())
+  const posix = makePaths('posix', posixCwd)
   it.each([
     [['a']],
     [['../b']],

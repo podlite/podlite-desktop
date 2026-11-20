@@ -1,25 +1,41 @@
 import { DirEntry, Platform, WatchRoot } from '../platform/types'
 import { Paths } from './paths'
+import { fileUrl } from './file-url'
 
-const fileUrl = (p: string) => `file://${p}`
+// Inside the window a picture or a video is file:// with its raw path after it: its readers (the picture read, the
+// video's asset address, the name in a PDF) take the path as it is. What leaves the window is a real file URL
+// (file-url.ts, utils/outward.ts).
+const rawFileUrl = (p: string) => `file://${p}`
 
-// a file: link that does not start with / or ~ is relative to the document
+const DRIVE = /^[A-Za-z]:[\\/]/
+
+// A file: link. Not a file: link, and the author's own absolute one, stay exactly as written. One relative to the
+// document, or to ~ (the home folder), becomes the address of its file: the author's text is read as a URL against the
+// folder's address, file: kept in front so that a:b is not taken for a scheme; on POSIX C:/x is a folder named C:.
+// A text a URL cannot read, or a folder with no address (a document not saved yet), leaves the link as written.
 export const resolveFileLink = (paths: Paths, url: string, docPath: string, homeDir: string | null): string => {
   if (!url?.startsWith('file:')) return url
-  const target = url.replace('file:', '')
-  if (!target.startsWith('/') && !target.startsWith('~')) {
-    return fileUrl(paths.resolve(paths.dirname(docPath), target))
+  const target = url.slice('file:'.length)
+  const win32 = paths.kind === 'win32'
+  if (target.startsWith('/') || (win32 && DRIVE.test(target))) return url
+  const home = target === '~' || target.startsWith('~/') || (win32 && target.startsWith('~\\'))
+  if (home && homeDir === null) return url
+  const base = home ? fileUrl(paths, homeDir!) : docPath ? fileUrl(paths, paths.dirname(docPath)) : null
+  if (base === null) return url
+  let text = home ? target.slice(target === '~' ? 1 : 2) : target
+  if (win32) text = text.replace(/\\/g, '/')
+  else if (DRIVE.test(text)) text = `./${text}`
+  try {
+    return new URL(`file:${text}`, base.endsWith('/') ? base : `${base}/`).href
+  } catch {
+    return url
   }
-  if (target.startsWith('~') && homeDir !== null) {
-    return fileUrl(paths.join(homeDir, target.slice(1)))
-  }
-  return url
 }
 
 export const pathToOpen = (paths: Paths, src: string, docPath: string): { isRemote: boolean; path: string } => {
   if (/^(https?|ftp):/.test(src)) return { isRemote: true, path: src }
   const absolute = paths.isAbsolute(src) ? src : paths.normalize(paths.join(paths.dirname(docPath), src))
-  return { isRemote: false, path: fileUrl(absolute) }
+  return { isRemote: false, path: rawFileUrl(absolute) }
 }
 
 //   **/  →  (?:.*/)?   zero or more directory segments

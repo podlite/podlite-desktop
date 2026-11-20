@@ -38,6 +38,7 @@ import { windowTitle } from '../title'
 import { listenForShortcuts } from '../menu-keys'
 import { startMediaProbe } from '../media-probe'
 import { replaceVideos } from '../utils/pdf-video'
+import { outwardAddresses } from '../utils/outward'
 import { applyEdit, kept, Loaded } from '../utils/line-endings'
 import { EditorView, ViewUpdate } from '@codemirror/view'
 import { StateEffect } from '@codemirror/state'
@@ -650,7 +651,10 @@ const App = () => {
       if (canceled || !filePath1) return
       try {
         const html = exportedHtml(await prepareHTML(exportSource(keptRef.current.shown), filePath))
-        await getPlatform().writeTextFile(filePath1, html)
+        await getPlatform().writeTextFile(
+          filePath1,
+          outwardAddresses(html, getPaths(), filePath, getPlatform().homeDir()),
+        )
       } catch (error) {
         await exportFailed(filePath1, error)
       }
@@ -671,7 +675,13 @@ const App = () => {
       try {
         // the engine prints no frame of a video: on the PDF path it becomes a frame with its name
         const html = await prepareHTML(keptRef.current.shown, filePath)
-        const page = import.meta.env.VITE_PODLITE_RED === 'pdf-video' ? html : replaceVideos(html)
+        // the videos first: their names are read from the raw addresses
+        const page = outwardAddresses(
+          import.meta.env.VITE_PODLITE_RED === 'pdf-video' ? html : replaceVideos(html),
+          getPaths(),
+          filePath,
+          getPlatform().homeDir(),
+        )
         // the shell prints the page and writes the file itself: a window closed meanwhile does not lose it
         await getPlatform().exportPdf(page, filePath1)
       } catch (error) {
@@ -686,7 +696,12 @@ const App = () => {
   // acceptance kit leaves links to the shell's own guard, to show that guard works by itself.
   useEffect(
     () =>
-      import.meta.env.VITE_PODLITE_SHELL_LINKS ? undefined : interceptPreviewLinks(url => getPlatform().openUrl(url)),
+      import.meta.env.VITE_PODLITE_SHELL_LINKS
+        ? undefined
+        : interceptPreviewLinks(url =>
+            // a link the image plugin wrote itself is still relative to the document
+            getPlatform().openUrl(resolveFileLink(getPaths(), url, filePathRef.current, getPlatform().homeDir())),
+          ),
     [],
   )
 

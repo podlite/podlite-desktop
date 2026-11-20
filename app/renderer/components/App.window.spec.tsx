@@ -2,6 +2,7 @@
 vi.mock('nanoid', () => ({ nanoid: () => 'id' }))
 
 import React from 'react'
+import { pathToFileURL } from 'node:url'
 import ReactDOM from 'react-dom'
 import { act } from 'react-dom/test-utils'
 import { setPlatform } from '../platform'
@@ -18,6 +19,8 @@ import { EditorView } from '@codemirror/view'
 // nor does it lay out text: the editor measures a range and finds no box
 Range.prototype.getClientRects ??= () => ([] as unknown) as DOMRectList
 Range.prototype.getBoundingClientRect ??= () => new DOMRect()
+// nor scroll: the editor scrolls its preview from a timer that can fire after a test on a slow machine
+Element.prototype.scrollTo ??= () => {}
 
 // the whole window with a shell whose include reads wait until the test answers them
 const mountWindow = async (overrides: Partial<Platform> = {}) => {
@@ -1004,4 +1007,104 @@ describe('the window: a file keeps its line endings when it is edited', () => {
       for (const edit of [false, true]) expect(await exported(text, edit)).toEqual(await exported(lf, edit))
     },
   )
+})
+
+describe('the window: the addresses that leave it are real file URLs', () => {
+  // jsdom loads no picture; an engine marks a picture that failed to load complete, and the export goes on
+  const complete = Object.getOwnPropertyDescriptor(HTMLImageElement.prototype, 'complete')!
+  beforeAll(() =>
+    Object.defineProperty(HTMLImageElement.prototype, 'complete', { configurable: true, get: () => true }),
+  )
+  afterAll(() => Object.defineProperty(HTMLImageElement.prototype, 'complete', complete))
+  const text = [
+    '=Image media/x%20y#1.png',
+    '',
+    '=Image media/clip%20one#2.mp4',
+    '',
+    '=for Image :link<file:b.podlite>',
+    'media/pic.png',
+    '',
+    '=para L<c|file:c.podlite> L<abs|file:/notes/a%20b.podlite#part>',
+    '',
+  ].join('\n')
+  const kinds = [
+    ['POSIX', 'posix', '/notes/a.podlite', '/notes/media/', false],
+    ['Windows', 'win32', 'C:\\notes\\a.podlite', 'C:\\notes\\media\\', true],
+  ] as const
+  // the file: attributes of a page, in order: [tag, attribute, value] (the page's own footer links to the web)
+  const addresses = (html: string) =>
+    Array.from(new DOMParser().parseFromString(html, 'text/html').querySelectorAll('[src], [href]'))
+      .map(e => [
+        e.tagName.toLowerCase(),
+        e.hasAttribute('src') ? 'src' : 'href',
+        e.getAttribute('src') ?? e.getAttribute('href'),
+      ])
+      .filter(([, , value]) => value?.startsWith('file:'))
+
+  const exported = async (pathKind: 'posix' | 'win32', filePath: string) => {
+    const exportPdf = vi.fn((_html: string, _path: string) => Promise.resolve())
+    const writeTextFile = vi.fn((_path: string, _text: string) => Promise.resolve())
+    const showSaveDialog = vi.fn()
+    showSaveDialog
+      .mockReturnValueOnce(Promise.resolve({ canceled: false, filePath: '/out/doc.html' }))
+      .mockReturnValueOnce(Promise.resolve({ canceled: false, filePath: '/out/doc.pdf' }))
+    const w = await mountWindow({ pathKind, showSaveDialog, exportPdf, writeTextFile })
+    try {
+      await w.send('file', { content: text, filePath, fileType: 'podlite', offerId: 1 })
+      await settle()
+      await w.send('exportHtml', {})
+      await drain(() => writeTextFile.mock.calls.length > 0)
+      await w.send('exportPdf', {})
+      await drain(() => exportPdf.mock.calls.length > 0)
+      return { html: writeTextFile.mock.calls[0][1], pdf: exportPdf.mock.calls[0][0] }
+    } finally {
+      w.unmount()
+    }
+  }
+
+  it.each(kinds)(
+    '%s: the exported page and the PDF page carry file URLs; the PDF names the video as it is',
+    async (_name, kind, filePath, media, windows) => {
+      const { html, pdf } = await exported(kind, filePath)
+      const url = (name: string) => pathToFileURL(`${media}${name}`, { windows }).href
+      const doc = (name: string) => pathToFileURL(`${media.slice(0, -'media/'.length)}${name}`, { windows }).href
+      expect(addresses(html)).toEqual([
+        ['img', 'src', url('x%20y#1.png')],
+        ['source', 'src', url('clip%20one#2.mp4')],
+        ['a', 'href', doc('b.podlite')],
+        ['img', 'src', url('pic.png')],
+        ['a', 'href', doc('c.podlite')],
+        ['a', 'href', 'file:/notes/a%20b.podlite#part'],
+      ])
+      expect(addresses(pdf)).toEqual([
+        ['img', 'src', url('x%20y#1.png')],
+        ['a', 'href', doc('b.podlite')],
+        ['img', 'src', url('pic.png')],
+        ['a', 'href', doc('c.podlite')],
+        ['a', 'href', 'file:/notes/a%20b.podlite#part'],
+      ])
+      expect(pdf).toContain('clip%20one#2.mp4')
+    },
+  )
+
+  it('a click on the link of a picture opens its file next to the document; an absolute address goes as written', async () => {
+    const openUrl = vi.fn()
+    const w = await mountWindow({ openUrl })
+    try {
+      await w.send('file', { content: text, filePath: '/notes/a.podlite', fileType: 'podlite', offerId: 1 })
+      await w.send('view-preview-toggle', {})
+      await settle()
+      const click = (selector: string) =>
+        act(async () => {
+          document
+            .querySelector(`.content ${selector}`)!
+            .dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, button: 0 }))
+        })
+      await click('a[href="file:b.podlite"]')
+      await click('a[href="file:/notes/a%20b.podlite#part"]')
+      expect(openUrl.mock.calls).toEqual([['file:///notes/b.podlite'], ['file:/notes/a%20b.podlite#part']])
+    } finally {
+      w.unmount()
+    }
+  })
 })
