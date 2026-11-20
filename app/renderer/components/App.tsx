@@ -868,7 +868,9 @@ const App = () => {
         for (const tr of update.transactions) {
           const loaded = tr.annotation(Loaded)
           if (loaded !== undefined) {
-            keptRef.current = loaded === loadedRef.current.source ? loadedRef.current : kept(loaded)
+            const load = loaded === loadedRef.current.source ? loadedRef.current : kept(loaded)
+            keptRef.current = load
+            loadedRef.current = load
             continue
           }
           if (!tr.docChanged) continue
