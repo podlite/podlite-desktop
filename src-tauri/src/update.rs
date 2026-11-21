@@ -294,7 +294,9 @@ pub mod live {
     pub fn freed(app: &AppHandle) {
         let Some(pending) = app.try_state::<Arc<Pending>>() else { return };
         let pending = Arc::clone(&pending);
-        if pending.flow.lock().unwrap().freed(busy(app)) {
+        // the protocol's lock is taken before the flow's, never inside it: begin_update takes them the other way round
+        let busy = busy(app);
+        if pending.flow.lock().unwrap().freed(busy) {
             ask(app);
         }
     }
@@ -316,7 +318,8 @@ pub mod live {
             );
             let shell = Arc::clone(&app.state::<Arc<Shell>>());
             let pending = Arc::clone(&app.state::<Arc<Pending>>());
-            let start = pending.flow.lock().unwrap().answered(restart, shell.attempt_running());
+            let running = shell.attempt_running();
+            let start = pending.flow.lock().unwrap().answered(restart, running);
             if !start {
                 log(format!("update: {}", if restart { "an attempt runs; the question is dropped" } else { "later" }));
                 *pending.package.lock().unwrap() = None;
