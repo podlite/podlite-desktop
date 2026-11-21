@@ -119,6 +119,23 @@ mod tests {
         assert!(leftovers(dir.path()).is_empty());
     }
 
+    // Windows: the read-only attribute
+    #[cfg(windows)]
+    #[test]
+    fn a_read_only_file_is_refused_on_windows_and_keeps_its_bytes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.podlite");
+        fs::write(&path, "old bytes").unwrap();
+        let mut perms = fs::metadata(&path).unwrap().permissions();
+        perms.set_readonly(true);
+        fs::set_permissions(&path, perms.clone()).unwrap();
+        let refused = write_atomically(&path, b"new");
+        perms.set_readonly(false);
+        fs::set_permissions(&path, perms).unwrap();
+        assert_eq!(refused.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+        assert_eq!(fs::read(&path).unwrap(), b"old bytes");
+    }
+
     // permissions and links as unix sets them
     #[cfg(unix)]
     #[test]
