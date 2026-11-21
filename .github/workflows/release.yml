@@ -1,13 +1,338 @@
 name: Release
 
-# This branch builds the Tauri app, whose release pipeline is not written yet. The Electron release lives on the
-# master branch. Until the Tauri pipeline replaces this file, a version tag pushed from here builds nothing, so it
-# cannot publish an Electron package by mistake.
+# The Tauri release, started by a version tag v<version>; the version in package.json must match it and is x.y.z: no
+# prereleases are planned, so there is no feed for them either.
+#
+# Everything lands in a draft. Publishing is a manual step, so nothing reaches users until the build has been checked:
+# while the release is a draft its feeds are unreachable.
+#
+# Jobs: prepare checks the version and opens the draft; one job per system builds the direct-download packages with the
+# updater (macOS universal, signed and notarized; Windows NSIS for x64, unsigned; Linux AppImage for x64, started once
+# before it is uploaded); the store job builds the MSIX of a stable release into the run's artifacts; finalize waits
+# for every direct-download build, then writes the notes, the third-party notices and the feed, each feed only after
+# its packages passed the checks an installed app makes.
+#
+# While installed Electron copies read the release marked Latest, that release must carry their feeds (latest*.yml and
+# the packages they name) as well as stable-latest.json: finalize prints the command that makes a stable release Latest
+# only when those files are in the draft.
+#
+# Actions are pinned to a commit (the same pins as ci.yml). Runner targets are repo variables (MACOS_RUNNER,
+# LINUX_RUNNER, WINDOWS_RUNNER), GitHub-hosted by default.
 on:
+  push:
+    tags:
+      - 'v*.*.*'
   workflow_dispatch:
 
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
 jobs:
-  not-yet:
+  prepare:
     runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
     steps:
-      - run: echo "The Tauri release pipeline is not written yet; the Electron release is built from master."
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: version
+        name: Version and tag
+        run: |
+          set -euo pipefail
+          VERSION=$(node -p "require('./package.json').version")
+          if [ "$GITHUB_REF_TYPE" = tag ] && [ "v$VERSION" != "$GITHUB_REF_NAME" ]; then
+            echo "Tag $GITHUB_REF_NAME does not match package.json version $VERSION." >&2
+            exit 1
+          fi
+          if ! [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "Version $VERSION is not x.y.z: the pipeline makes no prereleases." >&2
+            exit 1
+          fi
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+
+      - name: Open the draft
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          if gh release view "v$VERSION" >/dev/null 2>&1; then
+            echo "Release v$VERSION already exists. Bump the version first." >&2
+            exit 1
+          fi
+          gh release create "v$VERSION" --draft --title "v$VERSION" --notes "Build in progress…"
+
+  build-mac:
+    needs: prepare
+    runs-on: ${{ fromJSON(vars.MACOS_RUNNER || '["macos-latest"]') }}
+    env:
+      VERSION: ${{ needs.prepare.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .nvmrc
+      - run: corepack enable
+      - run: yarn install --immutable
+      - run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
+
+      - name: Configuration
+        run: node scripts/release/effective-config.mjs stable macos --config src-tauri/tauri.release.conf.json
+
+      - name: Write the notarization key
+        env:
+          API_KEY_P8: ${{ secrets.API_KEY }}
+        run: printf '%s' "$API_KEY_P8" > "$RUNNER_TEMP/apple_api_key.p8"
+
+      # Tauri imports the certificate into a keychain of its own, signs with the identity in tauri.release.conf.json,
+      # notarizes and staples the app, and signs the updater archive with the updater key. Its APPLE_API_KEY is the key's
+      # id; the key itself is the file.
+      - name: Build, sign, notarize
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.MAC_CERTS }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.MAC_CERTS_PASSWORD }}
+          APPLE_API_KEY: ${{ secrets.API_KEY_ID }}
+          APPLE_API_ISSUER: ${{ secrets.API_KEY_ISSUER_ID }}
+          APPLE_API_KEY_PATH: ${{ runner.temp }}/apple_api_key.p8
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        # CFBundleVersion is a build number that only grows (Tauri would write the version there too)
+        run: |
+          yarn tauri build --target universal-apple-darwin --bundles app,dmg --features updater,devtools \
+            --config src-tauri/tauri.release.conf.json \
+            --config '{"bundle":{"macOS":{"bundleVersion":"${{ github.run_number }}"}}}'
+
+      - name: Check the app
+        run: |
+          set -euo pipefail
+          B=src-tauri/target/universal-apple-darwin/release/bundle
+          APP=$B/macos/podlite.app
+          codesign --verify --deep --strict --verbose=2 "$APP"
+          spctl -a -vv -t exec "$APP"
+          xcrun stapler validate "$APP"
+          ARCHS=$(lipo -archs "$APP/Contents/MacOS/podlite")
+          case " $ARCHS " in *" x86_64 "*) ;; *) echo "no x86_64 in $ARCHS" >&2; exit 1;; esac
+          case " $ARCHS " in *" arm64 "*) ;; *) echo "no arm64 in $ARCHS" >&2; exit 1;; esac
+          test -s "$APP/Contents/Resources/Assets.car"
+          P="$APP/Contents/Info.plist"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$P")" = org.podlite.podlite
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIconName' "$P")" = Podlite
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$P")" = "$VERSION"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$P")" = "${{ github.run_number }}"
+          node scripts/release/effective-config.mjs stable macos --config src-tauri/tauri.release.conf.json \
+            --binary "$APP/Contents/MacOS/podlite"
+
+      # Two packagings of the one signed app: the archive the Tauri updater installs, and the zip Squirrel.Mac of the
+      # Electron copies installs; and the disk image, notarized and stapled too so it opens offline.
+      - name: Package and upload
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          B=src-tauri/target/universal-apple-darwin/release/bundle
+          O="$RUNNER_TEMP/out"
+          mkdir -p "$O"
+          cp "$B/macos/podlite.app.tar.gz" "$O/podlite_${VERSION}_universal.app.tar.gz"
+          cp "$B/macos/podlite.app.tar.gz.sig" "$O/podlite_${VERSION}_universal.app.tar.gz.sig"
+          ditto -c -k --sequesterRsrc --keepParent "$B/macos/podlite.app" "$O/podlite-${VERSION}-universal-mac.zip"
+          DMGS=("$B"/dmg/*.dmg)
+          cp "${DMGS[0]}" "$O/podlite-${VERSION}-universal.dmg"
+          xcrun notarytool submit "$O/podlite-${VERSION}-universal.dmg" --key "$RUNNER_TEMP/apple_api_key.p8" \
+            --key-id "${{ secrets.API_KEY_ID }}" --issuer "${{ secrets.API_KEY_ISSUER_ID }}" --wait --timeout 30m
+          xcrun stapler staple "$O/podlite-${VERSION}-universal.dmg"
+          xcrun stapler validate "$O/podlite-${VERSION}-universal.dmg"
+          gh release upload "v$VERSION" "$O"/*
+
+  build-windows:
+    needs: prepare
+    runs-on: ${{ fromJSON(vars.WINDOWS_RUNNER || '["windows-latest"]') }}
+    env:
+      VERSION: ${{ needs.prepare.outputs.version }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .nvmrc
+      - run: corepack enable
+      - run: yarn install --immutable
+
+      - name: Configuration
+        run: node scripts/release/effective-config.mjs stable windows --config src-tauri/tauri.release.conf.json
+
+      # unsigned: no code signing certificate for Windows; the updater checks its own signature
+      - name: Build
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: yarn tauri build --bundles nsis --features updater,devtools --config src-tauri/tauri.release.conf.json
+
+      - name: Check and upload
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          node scripts/release/effective-config.mjs stable windows --config src-tauri/tauri.release.conf.json --binary src-tauri/target/release/podlite.exe
+          N=src-tauri/target/release/bundle/nsis
+          test -s "$N/podlite_${VERSION}_x64-setup.exe.sig"
+          gh release upload "v$VERSION" "$N/podlite_${VERSION}_x64-setup.exe" "$N/podlite_${VERSION}_x64-setup.exe.sig"
+
+  # the MSIX for the Store, which signs it: it goes to the run's artifacts, not to the release page, and never holds up
+  # the release
+  build-windows-store:
+    needs: prepare
+    continue-on-error: true
+    runs-on: ${{ fromJSON(vars.WINDOWS_RUNNER || '["windows-latest"]') }}
+    env:
+      VERSION: ${{ needs.prepare.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .nvmrc
+      - run: corepack enable
+      - run: yarn install --immutable
+      - name: Build the store program
+        shell: bash
+        run: |
+          set -euo pipefail
+          node scripts/release/effective-config.mjs store windows --config src-tauri/tauri.release.conf.json --config src-tauri/tauri.store.conf.json
+          yarn tauri build --no-bundle --features store --config src-tauri/tauri.release.conf.json --config src-tauri/tauri.store.conf.json
+          node scripts/release/effective-config.mjs store windows --config src-tauri/tauri.release.conf.json --config src-tauri/tauri.store.conf.json --binary src-tauri/target/release/podlite.exe
+      - name: Make the MSIX
+        shell: pwsh
+        run: |
+          ./scripts/release/make-msix.ps1 -Exe src-tauri/target/release/podlite.exe -Icon src-tauri/icons/icon.png `
+            -Version "$env:VERSION.0" -Arch x64 -Layout "$env:RUNNER_TEMP\msix-layout" `
+            -Out "$env:RUNNER_TEMP\podlite-$env:VERSION-x64.msix"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: podlite-${{ github.ref_name }}-windows-msix
+          path: ${{ runner.temp }}/podlite-*.msix
+          retention-days: 30
+          if-no-files-found: ignore
+
+  build-linux:
+    needs: prepare
+    runs-on: ${{ fromJSON(vars.LINUX_RUNNER || '["ubuntu-latest"]') }}
+    env:
+      VERSION: ${{ needs.prepare.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .nvmrc
+      - name: Libraries the webview needs, and what starts the AppImage once
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev libayatana-appindicator3-dev xvfb xdotool
+      - run: corepack enable
+      - run: yarn install --immutable
+
+      - name: Configuration
+        run: node scripts/release/effective-config.mjs stable linux --config src-tauri/tauri.release.conf.json
+
+      - name: Build
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: yarn tauri build --bundles appimage --features updater,devtools --config src-tauri/tauri.release.conf.json
+
+      # The AppImage the feed will name is started once on a virtual screen before it is uploaded: an updated copy replaces
+      # its own file with whatever the feed names, and only its checksum is checked, so a file that does not start would
+      # leave the user with no app at all. Pass: its window appears.
+      - name: Start the AppImage once
+        run: |
+          set -euo pipefail
+          IMG="src-tauri/target/release/bundle/appimage/podlite_${VERSION}_amd64.AppImage"
+          node scripts/release/effective-config.mjs stable linux --config src-tauri/tauri.release.conf.json --binary src-tauri/target/release/podlite
+          chmod +x "$IMG"
+          export APPIMAGE_EXTRACT_AND_RUN=1 HOME="$RUNNER_TEMP/home"
+          mkdir -p "$HOME"
+          xvfb-run -a sh -c "\"$IMG\" & pid=\$!; timeout 120 xdotool search --sync --onlyvisible --class podlite >/dev/null; ok=\$?; kill \$pid; exit \$ok"
+
+      - name: Upload
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          A=src-tauri/target/release/bundle/appimage
+          test -s "$A/podlite_${VERSION}_amd64.AppImage.sig"
+          gh release upload "v$VERSION" "$A/podlite_${VERSION}_amd64.AppImage" "$A/podlite_${VERSION}_amd64.AppImage.sig"
+
+  finalize:
+    needs: [prepare, build-mac, build-windows, build-linux]
+    runs-on: ubuntu-latest
+    env:
+      VERSION: ${{ needs.prepare.outputs.version }}
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .nvmrc
+      - run: corepack enable
+      - run: yarn install --immutable
+      - name: Libraries the Rust notices read the dependency tree with
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev 7zip
+
+      - name: Notes and notices
+        run: |
+          set -euo pipefail
+          scripts/release/notes.sh "$RUNNER_TEMP/notes"
+          scripts/release/notices.sh "$RUNNER_TEMP/THIRD-PARTY-NOTICES.md"
+
+      # the feed of this build, only after each package passed what an installed app checks (feed.mjs)
+      - name: Feed
+        run: |
+          set -euo pipefail
+          D="$RUNNER_TEMP/assets"
+          mkdir -p "$D"
+          gh release download "v$VERSION" --dir "$D" --pattern '*.tar.gz' --pattern '*.tar.gz.sig' \
+            --pattern '*-setup.exe' --pattern '*-setup.exe.sig' --pattern '*.AppImage' --pattern '*.AppImage.sig'
+          node -e "process.stdout.write(require('./src-tauri/tauri.release.conf.json').plugins.updater.pubkey)" > "$RUNNER_TEMP/release.pub"
+          NAME=stable-latest.json
+          node scripts/release/feed.mjs --version "$VERSION" --pubkey "$RUNNER_TEMP/release.pub" \
+            --base-url "https://github.com/${{ github.repository }}/releases/download/v$VERSION" \
+            --require darwin-aarch64,darwin-x86_64,windows-x86_64,linux-x86_64 \
+            --notes "$RUNNER_TEMP/notes/notes.md" --out "$RUNNER_TEMP/$NAME" \
+            darwin-aarch64="$D/podlite_${VERSION}_universal.app.tar.gz" \
+            darwin-x86_64="$D/podlite_${VERSION}_universal.app.tar.gz" \
+            windows-x86_64="$D/podlite_${VERSION}_x64-setup.exe" \
+            linux-x86_64="$D/podlite_${VERSION}_amd64.AppImage"
+          gh release upload "v$VERSION" "$RUNNER_TEMP/$NAME"
+
+      - name: Finish the draft
+        run: |
+          set -euo pipefail
+          TAG="v$VERSION"
+          gh release upload "$TAG" "$RUNNER_TEMP/THIRD-PARTY-NOTICES.md"
+          if compgen -G "release-notes/assets/$TAG/*" > /dev/null; then
+            gh release upload "$TAG" release-notes/assets/"$TAG"/*
+          fi
+          gh release edit "$TAG" --notes-file "$RUNNER_TEMP/notes/body.md"
+          ASSETS=$(gh release view "$TAG" --json assets --jq '.assets[].name')
+          {
+            echo "### $TAG is ready as a draft"
+            echo
+            echo "While it stays a draft its feeds are not reachable, so installed apps see nothing. Check the assets and"
+            echo "install the build first."
+            echo
+            if echo "$ASSETS" | grep -qx latest-mac.yml && echo "$ASSETS" | grep -qx latest.yml && echo "$ASSETS" | grep -qx latest-linux.yml; then
+              echo "The draft carries the Electron feeds too. Publish it as Latest:"
+              echo; echo '```'; echo "gh release edit $TAG --draft=false --latest"; echo '```'
+            else
+              echo "**Do not publish this stable release as Latest yet.** Installed Electron copies read the release marked"
+              echo "Latest and find no latest-mac.yml, latest.yml and latest-linux.yml in it; add them, with the packages"
+              echo "they name, first."
+            fi
+            echo
+            echo "The MSIX is in this run's artifacts, not on the release page."
+          } >> "$GITHUB_STEP_SUMMARY"
