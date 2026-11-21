@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <!-- the card of the current icon (icons/icon.png) at 1.386 times its size: gradient, thin white frame, two bars; no shadow or
+       highlight, macOS adds the glass -->
+  <defs>
+    <linearGradient id="card" x1="0" y1="1" x2="1" y2="0">
+      <stop offset="0" stop-color="#66CEEE"/>
+      <stop offset="1" stop-color="#58A9F8"/>
+    </linearGradient>
+  </defs>
+  <rect x="283" y="162" width="458" height="700" rx="14" fill="url(#card)"/>
+  <rect x="304" y="183" width="416" height="658" rx="8" fill="none" stroke="#FFFFFF" stroke-width="6"/>
+  <rect x="377" y="397" width="270" height="69" rx="6" fill="#FFFFFF"/>
+  <rect x="377" y="491" width="270" height="69" rx="6" fill="#FFFFFF"/>
+</svg>
