@@ -57,7 +57,10 @@ fn publish(temp: &Path, target: &Path, bytes: &[u8], first: Way) -> io::Result<(
         return Err(io::Error::new(stuck.kind(), format!("the temporary {} is left: {stuck}", temp.display())));
     }
     let mut file = fs::OpenOptions::new().write(true).create_new(true).open(target)?;
-    let Err(e) = file.write_all(bytes).and_then(|_| file.sync_all()) else {
+    let written = file.write_all(bytes).and_then(|_| file.sync_all());
+    #[cfg(test)]
+    let written = tests::write_fault(target).unwrap_or(written);
+    let Err(e) = written else {
         return Ok(());
     };
     // The unfinished file is taken back only while the name still holds the file made here (a program that moved
@@ -264,6 +267,67 @@ pub fn find_in_media(media: &Path, name: &str, bytes: &[u8]) -> io::Result<Optio
 
 #[cfg(test)]
 mod tests {
+    use std::cell::RefCell;
+
+    // A write that fails at the place, for the cleanup after it: the hook runs at the failure (it may move another
+    // file onto the name, or hold the name so it cannot be looked at), then the write is said to have failed.
+    type Hook = Box<dyn FnOnce(&Path)>;
+
+    thread_local! {
+        static WRITE_FAULT: RefCell<Option<Hook>> = RefCell::new(None);
+    }
+
+    pub(super) fn write_fault(target: &Path) -> Option<io::Result<()>> {
+        let hook = WRITE_FAULT.with(|f| f.borrow_mut().take())?;
+        hook(target);
+        Some(Err(io::Error::other("a write fault of the test")))
+    }
+
+    fn fail_the_write(hook: impl FnOnce(&Path) + 'static) {
+        WRITE_FAULT.with(|f| *f.borrow_mut() = Some(Box::new(hook)));
+    }
+
+    #[test]
+    fn a_failed_write_takes_back_its_own_unfinished_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let media = dir.path().join("media");
+        fail_the_write(|_| {});
+        let failed = save_media_with(&media, "shot.png", b"new", Way::Write, &mut |_| {});
+        assert!(failed.is_err());
+        assert!(!media.join("shot.png").exists(), "the unfinished file made here goes");
+    }
+
+    #[test]
+    fn a_file_another_program_moved_onto_the_name_after_a_failed_write_is_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let media = dir.path().join("media");
+        let theirs = dir.path().join("theirs.png");
+        fs::write(&theirs, b"theirs").unwrap();
+        fail_the_write(move |target| fs::rename(&theirs, target).unwrap());
+        let failed = save_media_with(&media, "shot.png", b"new", Way::Write, &mut |_| {});
+        assert!(failed.is_err());
+        assert_eq!(fs::read(media.join("shot.png")).unwrap(), b"theirs", "their file is not removed");
+    }
+
+    // Windows: a name held open without sharing cannot be looked at; what may be ours is kept and said
+    #[cfg(windows)]
+    #[test]
+    fn a_name_that_cannot_be_looked_at_is_kept_and_said() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let media = dir.path().join("media");
+        let held = std::rc::Rc::new(RefCell::new(None));
+        let keep = held.clone();
+        fail_the_write(move |target| {
+            *keep.borrow_mut() = Some(fs::OpenOptions::new().read(true).share_mode(0).open(target).unwrap());
+        });
+        let failed = save_media_with(&media, "shot.png", b"new", Way::Write, &mut |_| {});
+        let said = failed.unwrap_err().to_string();
+        assert!(said.contains("may be left"), "{said}");
+        drop(held.borrow_mut().take());
+        assert!(media.join("shot.png").exists(), "not removed while it could not be told");
+    }
+
     use super::*;
 
     fn listing(dir: &Path) -> Vec<String> {
