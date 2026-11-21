@@ -9,6 +9,10 @@ param([Parameter(Mandatory)][string]$Exe, [Parameter(Mandatory)][string]$Icon, [
       [Parameter(Mandatory)][ValidateSet('x64', 'arm64')][string]$Arch, [Parameter(Mandatory)][string]$Layout,
       [Parameter(Mandatory)][string]$Out, [string]$Pfx = '', [string]$PfxPassword = '', [string]$Break = '')
 $ErrorActionPreference = 'Stop'
+# full paths: .NET (System.Drawing, File) resolves a relative one against the process's folder, not PowerShell's
+$full = { param($p) $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($p) }
+$Exe = & $full $Exe; $Icon = & $full $Icon; $Layout = & $full $Layout; $Out = & $full $Out
+if ($Pfx) { $Pfx = & $full $Pfx }
 # a Store version is four numbers with the last one 0: an alpha (0.10.0-alpha.1) has none, so alphas make no MSIX
 if ($Version -notmatch '^\d+\.\d+\.\d+\.0$') { throw "version a.b.c.0, got $Version" }
 $publisher = 'CN=5968156C-353D-4283-B776-80E86403C833'
