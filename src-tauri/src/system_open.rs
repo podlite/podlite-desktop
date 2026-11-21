@@ -138,10 +138,14 @@ mod tests {
         );
     }
 
+    // a path of the system the test runs on: an address without a drive has no path on Windows
     #[test]
     fn a_file_address_is_a_path_with_its_escapes_undone() {
-        let url = tauri::Url::parse("file:///Users/a/My%20Notes/100%25.podlite").unwrap();
-        assert_eq!(path_from_url(&url), Some(PathBuf::from("/Users/a/My Notes/100%.podlite")));
+        #[cfg(not(windows))]
+        let (address, path) = ("file:///Users/a/My%20Notes/100%25.podlite", "/Users/a/My Notes/100%.podlite");
+        #[cfg(windows)]
+        let (address, path) = ("file:///C:/Users/a/My%20Notes/100%25.podlite", "C:\\Users\\a\\My Notes\\100%.podlite");
+        assert_eq!(path_from_url(&tauri::Url::parse(address).unwrap()), Some(PathBuf::from(path)));
         assert_eq!(path_from_url(&tauri::Url::parse("https://podlite.org/x.podlite").unwrap()), None);
     }
 
