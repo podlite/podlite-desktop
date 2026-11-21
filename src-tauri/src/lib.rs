@@ -12,6 +12,7 @@ mod registry;
 mod save;
 mod session;
 mod system_open;
+mod update;
 mod watch;
 mod windows;
 
@@ -215,15 +216,14 @@ pub(crate) fn file_name(path: &Path) -> String {
 pub(crate) fn tell_error(window: &WebviewWindow, message: String, detail: String) {
     let shell = Arc::clone(&window.app_handle().state::<Arc<windows::Shell>>());
     let label = window.label().to_string();
+    let app = window.app_handle().clone();
     shell.dialog(&label, true);
-    window
-        .app_handle()
-        .dialog()
-        .message(detail)
-        .title(message)
-        .kind(MessageDialogKind::Error)
-        .parent(window)
-        .show(move |_| shell.dialog(&label, false));
+    window.app_handle().dialog().message(detail).title(message).kind(MessageDialogKind::Error).parent(window).show(
+        move |_| {
+            shell.dialog(&label, false);
+            update::freed(&app);
+        },
+    );
 }
 
 // a dialog of the shell in a window, counted for the quit protocol while it is open (a person may take their time)
@@ -232,6 +232,7 @@ fn in_dialog<T>(window: &WebviewWindow, show: impl FnOnce() -> T) -> T {
     shell.dialog(window.label(), true);
     let result = show();
     shell.dialog(window.label(), false);
+    update::freed(window.app_handle());
     result
 }
 
@@ -763,6 +764,10 @@ pub fn run() {
             system_open::Pushed::Later => {}
         }
     }));
+    // the updater only in the direct-distribution release: the release config gives its feed and key, and
+    // without them the plugin cannot start
+    #[cfg(feature = "updater")]
+    let builder = builder.plugin(tauri_plugin_updater::Builder::new().build());
     builder
         // what comes from the system before the start waits here; it is there before any event
         .manage(std::sync::Mutex::new(system_open::Receiver::default()))
@@ -794,6 +799,7 @@ pub fn run() {
             }
             windows::restore(app.handle(), &session)?;
             quit_hook::install(app.handle());
+            update::start(app.handle());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
