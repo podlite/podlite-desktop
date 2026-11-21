@@ -226,6 +226,8 @@ pub mod live {
         if let Some(w) = &window {
             shell.dialog(w.label(), false);
         }
+        // a download that waited while this dialog was up may ask now
+        freed(app);
         pressed
     }
 
@@ -346,7 +348,10 @@ pub mod live {
         let Some((update, bytes)) = pending.package.lock().unwrap().take() else {
             return Err("no update downloaded".into());
         };
-        write_mark(app, &Mark { tried: update.version.clone(), failed: false }).map_err(|e| format!("mark: {e}"))?;
+        if let Err(e) = write_mark(app, &Mark { tried: update.version.clone(), failed: false }) {
+            tell(app, "Podlite was not updated", format!("The update to {} could not start: {e}", update.version));
+            return Err(format!("mark: {e}"));
+        }
         log(format!("update: installing {}", update.version));
         match update.install(&bytes) {
             Ok(()) => Ok(()),
