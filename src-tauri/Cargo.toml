@@ -2,6 +2,8 @@
 name = "podlite"
 version = "0.0.0"
 edition = "2021"
+# not a crate of the registry: the third-party notices (about.toml) leave it out as private
+publish = false
 
 [lib]
 name = "podlite_lib"
@@ -17,6 +19,9 @@ tauri-plugin-opener = "=2.7.3"
 tauri-plugin-dialog = "=2.8.4"
 # one app at a time: a second launch hands its documents to the first (plan D-82); not in the store build
 tauri-plugin-single-instance = "=2.5.5"
+# updates of the direct-distribution release (plan D-85): only with the feature updater, so the development and store
+# builds carry no updater and need no feed or key
+tauri-plugin-updater = { version = "=2.14.1", optional = true }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 base64 = "0.22"
@@ -51,6 +56,8 @@ tempfile = "=3.27.0"
 # Open DevTools in the Help menu, and the call behind it: on in the direct-distribution release, off in the store build
 # (macOS private API; plan D-81, D-93)
 devtools = ["tauri/devtools"]
+# the updater of the direct-distribution release (plan D-85): the release pipeline builds with it, nothing else does
+updater = ["dep:tauri-plugin-updater"]
 # control builds for the closed kit: the window built without its navigation guard, or without its new-window guard
 red-nav = []
 red-new-window = []

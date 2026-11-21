@@ -356,6 +356,39 @@ impl Shell {
         true
     }
 
+    // Restart to Update (plan D-85): an attempt of its own, told to the update before anything of it is carried out;
+    // during another attempt nothing starts (the update would only join it)
+    #[cfg_attr(not(feature = "updater"), allow(dead_code))]
+    pub fn begin_update(self: &Arc<Self>, app: &AppHandle, started: impl FnOnce(u64)) {
+        let windows = self.labels();
+        let outcome = {
+            let mut barrier = self.barrier.lock().unwrap();
+            if barrier.running().is_some() || barrier.holds_closes() {
+                log("update: an attempt runs; restart not started");
+                return;
+            }
+            let outcome = barrier.start(Purpose::Update, windows, false, self.now());
+            if let Some((attempt, Purpose::Update)) = barrier.running() {
+                started(attempt);
+            }
+            outcome
+        };
+        self.apply(app, outcome);
+        self.tick_while_needed(app);
+    }
+
+    // the update question waits while an attempt runs or a dialog of the shell is open
+    #[cfg_attr(not(feature = "updater"), allow(dead_code))]
+    pub fn update_busy(&self) -> bool {
+        let barrier = self.barrier.lock().unwrap();
+        barrier.holds_closes() || barrier.any_dialog()
+    }
+
+    #[cfg_attr(not(feature = "updater"), allow(dead_code))]
+    pub fn attempt_running(&self) -> bool {
+        self.barrier.lock().unwrap().holds_closes()
+    }
+
     pub fn begin(self: &Arc<Self>, app: &AppHandle, purpose: Purpose, from_system: bool) {
         let windows = self.labels();
         let outcome = self.barrier.lock().unwrap().start(purpose, windows, from_system, self.now());
@@ -399,6 +432,9 @@ impl Shell {
                 // files from the system that waited for the quit go on now
                 app.state::<Mutex<Receiver>>().lock().unwrap().reopen();
                 wake_requests(app);
+                // an update this attempt carried goes no further; one waiting to ask may ask now (plan D-85)
+                crate::update::stopped(app, attempt);
+                crate::update::freed(app);
             }
             Outcome::Pending | Outcome::Stale => {}
         }
@@ -474,10 +510,31 @@ impl Shell {
                         app.exit(0);
                     }
                 }
-                // the installer comes with the update (D-85); without one the update cannot go on
+                // the update's installer (plan D-85), after what a quit does before it ends: an export writing its file
+                // is waited for, the others given up. Installed on macOS and Linux: the app restarts (or ends, when macOS
+                // asked it to quit); on Windows a started installer ends the process itself. A failure brings the
+                // windows back.
                 Some(Then::Install) => {
-                    let outcome = shell.barrier.lock().unwrap().failed(attempt, "no installer");
-                    shell.apply(&app, outcome);
+                    let exports = Arc::clone(&app.state::<Arc<crate::export_pdf::Exports>>());
+                    let printer = crate::export_print::TauriPrinter::new(app.clone(), Arc::clone(&exports));
+                    exports.finish_for_exit(
+                        &printer,
+                        std::time::Duration::from_secs(10),
+                        std::time::Duration::from_millis(250),
+                    );
+                    match crate::update::install(&app, attempt) {
+                        Ok(()) => {
+                            shell.exit.lock().unwrap().written();
+                            if !shell.answer_system(&app, true) {
+                                app.request_restart();
+                            }
+                        }
+                        Err(e) => {
+                            log(format!("update not installed: {e}"));
+                            let outcome = shell.barrier.lock().unwrap().failed(attempt, &e);
+                            shell.apply(&app, outcome);
+                        }
+                    }
                 }
                 // stopped while it was written: the app runs on
                 None => {}

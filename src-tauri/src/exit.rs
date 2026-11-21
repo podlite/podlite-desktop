@@ -14,8 +14,8 @@ pub const SYSTEM_TIME: u64 = 100_000;
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Purpose {
     Quit,
-    // started by the update once it is downloaded (D-85)
-    #[allow(dead_code)]
+    // the user chose to restart into a downloaded update (D-85)
+    #[cfg_attr(not(feature = "updater"), allow(dead_code))]
     Update,
 }
 
@@ -57,6 +57,8 @@ enum State {
     Going(BTreeSet<String>),
     // the session is written and the app ends: nothing stops it any more
     Done,
+    // the session is written and the installer runs: macOS's time no longer stops it, only the installer failing does
+    Installing,
 }
 
 #[derive(Debug)]
@@ -209,7 +211,8 @@ impl Barrier {
     }
 
     // The last session of an attempt that went is written: what follows, once; nothing for an attempt stopped since.
-    // A quit is decided here for good: macOS's time running out after this no longer stops it.
+    // From here macOS's time running out no longer stops it: a quit is decided for good, an update goes to its
+    // installer (plan D-85: else the windows could come back to work while the installer already runs).
     pub fn written(&mut self, attempt: u64) -> Option<Then> {
         if attempt != self.attempt || !matches!(self.state, State::Going(_)) {
             return None;
@@ -219,16 +222,35 @@ impl Barrier {
                 self.state = State::Done;
                 Then::Exit
             }
-            Purpose::Update => Then::Install,
+            Purpose::Update => {
+                self.state = State::Installing;
+                Then::Install
+            }
         })
     }
 
-    // after the attempt went, it could not be carried out (the installer failed): every window goes back to work
+    // after the attempt went, it could not be carried out (the windows changed, or the installer failed): every window
+    // goes back to work
     pub fn failed(&mut self, attempt: u64, reason: &str) -> Outcome {
-        if attempt != self.attempt || !matches!(self.state, State::Going(_)) {
+        if attempt != self.attempt || !matches!(self.state, State::Going(_) | State::Installing) {
             return Outcome::Stale;
         }
         self.block(None, reason)
+    }
+
+    // the attempt running now and what it is for, if one runs and is not yet written
+    #[cfg_attr(not(feature = "updater"), allow(dead_code))]
+    pub fn running(&self) -> Option<(u64, Purpose)> {
+        match self.state {
+            State::Collecting(_) | State::Going(_) => Some((self.attempt, self.purpose)),
+            _ => None,
+        }
+    }
+
+    // a dialog of the shell is open in some window
+    #[cfg_attr(not(feature = "updater"), allow(dead_code))]
+    pub fn any_dialog(&self) -> bool {
+        !self.dialogs.is_empty()
     }
 
     // macOS got its answer
@@ -423,6 +445,49 @@ mod tests {
         assert!(!b.holds_closes());
         assert_eq!(b.written(1), None, "a late write of that attempt does nothing");
         assert_eq!(b.failed(1, "again"), Outcome::Stale);
+    }
+
+    // a quit macOS asks for joins an update; its time can stop the update until the session is written, never
+    // after, when the installer may already run
+    #[test]
+    fn macos_time_stops_an_update_before_its_session_is_written_and_not_after() {
+        let mut b = Barrier::default();
+        b.start(Purpose::Update, ws(&["w1"]), false, 0);
+        assert_eq!(b.start(Purpose::Quit, ws(&["w1"]), true, 10), Outcome::Pending, "the quit joins the update");
+        assert_eq!(b.answer(1, "w1", true, "", 20), Outcome::Go { attempt: 1, purpose: Purpose::Update });
+        assert!(matches!(b.tick(10 + SYSTEM_TIME), Outcome::Blocked { window: None, .. }), "still writing: stopped");
+        assert_eq!(b.written(1), None, "its write then leads nowhere: no installer");
+
+        let mut b = Barrier::default();
+        b.start(Purpose::Update, ws(&["w1"]), false, 0);
+        b.start(Purpose::Quit, ws(&["w1"]), true, 10);
+        b.answer(1, "w1", true, "", 20);
+        assert_eq!(b.written(1), Some(Then::Install));
+        assert_eq!(b.tick(10 + SYSTEM_TIME), Outcome::Pending, "written: the time no longer stops it");
+        assert_eq!(b.tick(10 + 2 * SYSTEM_TIME), Outcome::Pending);
+        assert!(b.holds_closes(), "the windows stay held while the installer runs");
+        assert_eq!(b.running(), None);
+        assert!(
+            matches!(b.failed(1, "the installer failed"), Outcome::Blocked { .. }),
+            "only the installer failing does"
+        );
+        assert!(!b.holds_closes());
+    }
+
+    #[test]
+    fn the_attempt_running_is_told_until_it_is_written() {
+        let mut b = Barrier::default();
+        assert_eq!(b.running(), None);
+        b.start(Purpose::Update, ws(&["w1", "w2"]), false, 0);
+        assert_eq!(b.running(), Some((1, Purpose::Update)));
+        b.answer(1, "w1", true, "", 1);
+        b.answer(1, "w2", true, "", 2);
+        assert_eq!(b.running(), Some((1, Purpose::Update)), "going, not yet written");
+        b.written(1);
+        assert_eq!(b.running(), None);
+        assert!(!b.any_dialog());
+        b.dialog("w2", true, 3);
+        assert!(b.any_dialog());
     }
 
     #[test]
