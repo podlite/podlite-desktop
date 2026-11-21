@@ -64,11 +64,11 @@ fn publish(temp: &Path, target: &Path, bytes: &[u8], first: Way) -> io::Result<(
     // another file onto the name meanwhile keeps it); the check and the removal are two steps, so a move between them
     // is not ruled out. A removal that fails, or a check that cannot tell, is said with the name that may be left.
     let left = |why: String| Err(io::Error::new(e.kind(), format!("{e}; the unfinished {} {why}", target.display())));
-    let ours = match (file.metadata(), fs::symlink_metadata(target)) {
-        (Ok(made), Ok(there)) => same_file(&made, &there),
+    let ours = match same_file(&file, target) {
+        Ok(ours) => ours,
         // the name is gone: nothing is left there
-        (_, Err(gone)) if gone.kind() == io::ErrorKind::NotFound => return Err(e),
-        (Err(why), _) | (_, Err(why)) => return left(format!("may be left: {why}")),
+        Err(gone) if gone.kind() == io::ErrorKind::NotFound => return Err(e),
+        Err(why) => return left(format!("may be left: {why}")),
     };
     drop(file);
     if ours {
@@ -79,22 +79,25 @@ fn publish(temp: &Path, target: &Path, bytes: &[u8], first: Way) -> io::Result<(
     Err(e)
 }
 
+// whether the name still holds the file made here (a name that is gone is NotFound)
 #[cfg(unix)]
-fn same_file(a: &fs::Metadata, b: &fs::Metadata) -> bool {
+fn same_file(made: &fs::File, target: &Path) -> io::Result<bool> {
     use std::os::unix::fs::MetadataExt;
-    a.dev() == b.dev() && a.ino() == b.ino()
+    let (a, b) = (made.metadata()?, fs::symlink_metadata(target)?);
+    Ok(a.dev() == b.dev() && a.ino() == b.ino())
 }
 
-// Windows: the file made here is the one at the name (checks this with the file id)
-#[cfg(not(unix))]
-fn same_file(_a: &fs::Metadata, _b: &fs::Metadata) -> bool {
-    true
+// Windows: the volume and the file index of the handle held against the file at the name
+#[cfg(windows)]
+fn same_file(made: &fs::File, target: &Path) -> io::Result<bool> {
+    crate::win_fs::same_file(made, target)
 }
 
 // Only a volume that cannot make hard links goes on to the direct write; any other refusal of the link is the save's.
 // macOS: ENOTSUP, measured on exFAT and FAT disk images. Linux: link(2) gives EPERM both for a file system without
 // hard links and for a link refused, so it is not taken as «not supported»; the volumes go the renameat2 way, and which
-// of them have neither is measured with. Windows: measured with. Until then those refuse.
+// of them have neither is measured on Linux. Windows: the exclusive move is a plain rename every volume makes (FAT too),
+// so the link way is not reached there.
 #[cfg(target_os = "macos")]
 fn links_unsupported(e: &io::Error) -> bool {
     e.raw_os_error() == Some(libc::ENOTSUP)
@@ -143,10 +146,10 @@ fn exclusive_rename(from: &Path, to: &Path) -> Option<io::Result<()>> {
     Some(Err(e))
 }
 
-// Windows: the exclusive move comes with; the next ways stand in until then
-#[cfg(not(any(target_os = "macos", target_os = "linux")))]
-fn exclusive_rename(_from: &Path, _to: &Path) -> Option<io::Result<()>> {
-    None
+// Windows: MoveFileExW without replacing and without copying; every refusal is the save's (a taken name moves on)
+#[cfg(windows)]
+fn exclusive_rename(from: &Path, to: &Path) -> Option<io::Result<()>> {
+    Some(crate::win_fs::move_no_replace(from, to))
 }
 
 fn name_with(stem: &str, ext: &str, n: u32) -> String {
@@ -410,6 +413,21 @@ mod tests {
         assert_eq!(find_in_media(&media, "q.png", b"XXXX").unwrap(), None, "another name");
         // a same-named file of another size is passed over by its size, not read: one that cannot be read shows it
         // (unix permissions; it comes first by its path, so the search meets it before the match)
+        // Windows: reading the data is denied to everyone, the size stays readable
+        #[cfg(windows)]
+        {
+            fs::create_dir_all(media.join("0")).unwrap();
+            fs::write(media.join("0/p.png"), b"unreadable and longer").unwrap();
+            let file = media.join("0/p.png");
+            let deny =
+                std::process::Command::new("icacls").arg(&file).args(["/deny", "*S-1-1-0:(RD)"]).output().unwrap();
+            assert!(deny.status.success(), "icacls: {}", String::from_utf8_lossy(&deny.stdout));
+            assert!(fs::read(&file).is_err(), "the denial holds");
+            let found = find_in_media(&media, "p.png", b"XXXX");
+            std::process::Command::new("icacls").arg(&file).args(["/remove:d", "*S-1-1-0"]).output().unwrap();
+            assert_eq!(found.unwrap(), Some(media.join("a/p.png")));
+            fs::remove_dir_all(media.join("0")).unwrap();
+        }
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;

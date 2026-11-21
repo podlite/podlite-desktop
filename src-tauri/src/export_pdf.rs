@@ -390,10 +390,11 @@ pub fn process_alive(pid: u32) -> bool {
     rc == 0 || io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
 }
 
-// Windows: a folder of another process number is kept until checks processes there
-#[cfg(not(unix))]
-pub fn process_alive(_pid: u32) -> bool {
-    true
+// Windows: a process that is running, or one the system will not say about, keeps its folder; only a process that is
+// gone (no such number, or ended) gives it up. A number given again to a new process keeps the folder: a known limit.
+#[cfg(windows)]
+pub fn process_alive(pid: u32) -> bool {
+    crate::win_fs::process(pid) != crate::win_fs::Process::Gone
 }
 
 #[cfg(test)]
@@ -653,6 +654,43 @@ mod tests {
         exports.finish_for_exit(&fake, Duration::ZERO, Duration::ZERO);
         assert_eq!(folders(root.path()), Vec::<String>::new());
         assert!(exports.active().is_empty());
+    }
+
+    // Windows: the engine holds the PDF open without sharing its deletion, as WebView2 may
+    #[cfg(windows)]
+    #[test]
+    fn a_folder_with_a_file_still_held_is_cleaned_again_once_it_is_let_go() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let (root, _place, exports) = setup();
+        let job = exports.begin().unwrap();
+        let dir = job.lock().unwrap().dir.clone();
+        fs::write(dir.join("out.pdf"), b"x").unwrap();
+        // shared for reading and writing, not for deletion
+        let held = fs::OpenOptions::new().read(true).share_mode(0x3).open(dir.join("out.pdf")).unwrap();
+        abandon(&job);
+        job.lock().unwrap().released = true;
+        let fake = Fake::new(Engine::Prints);
+        exports.cleanup(&fake, &job);
+        assert!(!job.lock().unwrap().cleaned);
+        assert_eq!(exports.active().len(), 1, "the record stays to be cleaned again");
+        drop(held);
+        exports.finish_for_exit(&fake, Duration::ZERO, Duration::ZERO);
+        assert_eq!(folders(root.path()), Vec::<String>::new());
+        assert!(exports.active().is_empty());
+    }
+
+    // the real check of processes against the sweep: a running child keeps its folder, an ended one gives it up
+    #[cfg(windows)]
+    #[test]
+    fn the_sweep_asks_the_system_whether_a_process_is_there() {
+        let root = tempfile::tempdir().unwrap();
+        let mut child = std::process::Command::new("cmd").args(["/c", "ping -n 30 127.0.0.1 >nul"]).spawn().unwrap();
+        let name = format!("podlite-export-{}-1", child.id());
+        fs::create_dir(root.path().join(&name)).unwrap();
+        assert!(sweep_stale(root.path(), process_alive).is_empty(), "running: kept");
+        child.kill().unwrap();
+        child.wait().unwrap();
+        assert_eq!(sweep_stale(root.path(), process_alive), [root.path().join(&name)], "ended: swept");
     }
 
     #[test]

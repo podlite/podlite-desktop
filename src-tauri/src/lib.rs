@@ -14,6 +14,8 @@ mod session;
 mod system_open;
 mod update;
 mod watch;
+#[cfg(windows)]
+mod win_fs;
 mod windows;
 
 use base64::Engine;
