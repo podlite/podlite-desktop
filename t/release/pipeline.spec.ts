@@ -2,7 +2,13 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 // @ts-ignore the release scripts are plain modules
-import { binaryProblems, merged, mergePatch, problems, STABLE_FEED } from '../../scripts/release/effective-config.mjs'
+import {
+  binaryProblems,
+  merged,
+  mergePatch,
+  problems,
+  STABLE_FEED,
+} from '../../scripts/release/effective-config-lib.mjs'
 
 const SRC = join(__dirname, '..', '..', 'src-tauri')
 const RELEASE = join(SRC, 'tauri.release.conf.json')

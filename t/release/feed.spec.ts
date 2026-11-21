@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 // @ts-ignore the release scripts are plain modules
-import { elfArch, machoArchs, makeFeed, peArch } from '../../scripts/release/feed.mjs'
+import { elfArch, machoArchs, makeFeed, peArch } from '../../scripts/release/feed-lib.mjs'
 // @ts-ignore
 import { checkSignature, readPublicKey } from '../../scripts/release/minisign.mjs'
 
