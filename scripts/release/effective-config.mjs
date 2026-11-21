@@ -15,6 +15,7 @@
 import { readFileSync, existsSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { readPublicKey } from './minisign.mjs'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 
 export const RELEASE_KEY_ID = '0025CD8E21D33358'
 const RELEASES = 'https://github.com/podlite/podlite-desktop/releases'
@@ -97,7 +98,7 @@ function main(argv) {
     else if (rest[i] === '--binary') binary = rest[++i]
     else throw new Error(`unknown argument ${rest[i]}`)
   }
-  const dir = join(dirname(new URL(import.meta.url).pathname), '..', '..', 'src-tauri')
+  const dir = join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'src-tauri')
   const config = merged(dir, os, configs)
   const shown = {
     identifier: config.identifier,
@@ -114,7 +115,8 @@ function main(argv) {
   process.exit(found.length ? 1 : 0)
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+// run as a program (on Windows the path is C:\..., so the URL is compared, not a glued string)
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   try {
     main(process.argv.slice(2))
   } catch (e) {

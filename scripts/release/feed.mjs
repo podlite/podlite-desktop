@@ -17,6 +17,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'no
 import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
 import { checkSignature } from './minisign.mjs'
+import { pathToFileURL } from 'node:url'
 
 // what the plugin takes on each platform (createUpdaterArtifacts, not the v1 compatible archives) and its architecture
 export const PLATFORMS = {
@@ -159,7 +160,8 @@ function main(argv) {
   console.log(`${opts.out}: ${feed.version} -> ${Object.keys(feed.platforms).join(', ')}`)
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+// run as a program (on Windows the path is C:\..., so the URL is compared, not a glued string)
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   try {
     main(process.argv.slice(2))
   } catch (e) {
