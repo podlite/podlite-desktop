@@ -9,25 +9,20 @@ use std::path::Path;
 
 type Handle = *mut c_void;
 
+// FILE_ID_INFO: the 128-bit id ReFS needs (its 64-bit index is not unique there); NTFS gives its index widened
 #[repr(C)]
 #[derive(Default)]
-struct ByHandleFileInformation {
-    attributes: u32,
-    creation: [u32; 2],
-    last_access: [u32; 2],
-    last_write: [u32; 2],
-    volume_serial: u32,
-    size_high: u32,
-    size_low: u32,
-    links: u32,
-    index_high: u32,
-    index_low: u32,
+struct FileIdInfo {
+    volume_serial: u64,
+    file_id: [u8; 16],
 }
+
+const FILE_ID_INFO_CLASS: u32 = 18;
 
 #[link(name = "kernel32")]
 extern "system" {
     fn MoveFileExW(from: *const u16, to: *const u16, flags: u32) -> i32;
-    fn GetFileInformationByHandle(file: Handle, info: *mut ByHandleFileInformation) -> i32;
+    fn GetFileInformationByHandleEx(file: Handle, class: u32, info: *mut c_void, size: u32) -> i32;
     fn OpenProcess(access: u32, inherit: i32, pid: u32) -> Handle;
     fn WaitForSingleObject(handle: Handle, millis: u32) -> u32;
     fn CloseHandle(handle: Handle) -> i32;
@@ -56,21 +51,31 @@ pub fn move_no_replace(from: &Path, to: &Path) -> io::Result<()> {
     }
 }
 
-// the volume and the file index of an open file: two handles with the same identity are the same file
-pub fn identity(file: &std::fs::File) -> io::Result<(u32, u64)> {
-    let mut info = ByHandleFileInformation::default();
-    // SAFETY: the handle is open for the call; the struct is the one the call fills
-    if unsafe { GetFileInformationByHandle(file.as_raw_handle() as Handle, &mut info) } == 0 {
+// the volume and the 128-bit file id of an open file: two handles with the same identity are the same file
+pub fn identity(file: &std::fs::File) -> io::Result<(u64, [u8; 16])> {
+    let mut info = FileIdInfo::default();
+    let size = std::mem::size_of::<FileIdInfo>() as u32;
+    // SAFETY: the handle is open for the call; the struct is the one FileIdInfo fills, of the size given
+    let ok = unsafe {
+        GetFileInformationByHandleEx(file.as_raw_handle() as Handle, FILE_ID_INFO_CLASS, &mut info as *mut _ as _, size)
+    };
+    if ok == 0 {
         return Err(io::Error::last_os_error());
     }
-    Ok((info.volume_serial, (u64::from(info.index_high) << 32) | u64::from(info.index_low)))
+    Ok((info.volume_serial, info.file_id))
 }
 
-// whether the name holds the file this handle is open on (a name that is gone is NotFound)
+// Whether the name holds the file this handle is open on (a name that is gone is NotFound). A link at the name is the
+// link itself, not what it points to: removing the name removes the link, so the link is what is compared.
 pub fn same_file(made: &std::fs::File, target: &Path) -> io::Result<bool> {
     use std::os::windows::fs::OpenOptionsExt;
+    const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
     // only attributes are asked; any other program's use of the file is shared
-    let there = std::fs::OpenOptions::new().access_mode(0).share_mode(0x7).open(target)?;
+    let there = std::fs::OpenOptions::new()
+        .access_mode(0)
+        .share_mode(0x7)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(target)?;
     Ok(identity(made)? == identity(&there)?)
 }
 
