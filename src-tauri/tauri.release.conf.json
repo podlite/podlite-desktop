@@ -1,0 +1,42 @@
+{
+  "identifier": "org.podlite.podlite",
+  "productName": "podlite",
+  "mainBinaryName": "podlite",
+  "version": "../package.json",
+  "bundle": {
+    "createUpdaterArtifacts": true,
+    "fileAssociations": [
+      {
+        "ext": ["podlite"],
+        "name": "Podlite Text",
+        "description": "Podlite document",
+        "role": "Editor",
+        "exportedType": {
+          "identifier": "org.podlite.podlite.document",
+          "conformsTo": ["public.plain-text"]
+        }
+      },
+      {
+        "ext": ["pod6", "rakudoc"],
+        "name": "Podlite Text",
+        "role": "Editor"
+      },
+      {
+        "ext": ["md", "markdown", "mkdn", "mkd", "mdown"],
+        "name": "Markdown",
+        "role": "Editor",
+        "mimeType": "text/markdown"
+      }
+    ],
+    "macOS": {
+      "signingIdentity": "Developer ID Application: Aliaksandr Zahatski (N5Q5DQ2LZJ)",
+      "hardenedRuntime": true
+    }
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDAwMjVDRDhFMjFEMzMzNTgKUldSWU05TWhqczBsQUoyY0pqV0oycWJUSVd4WVNqQUNzaVV0ek1xanEvS2dLZ3hOZTNoM25wbEMK",
+      "endpoints": ["https://github.com/podlite/podlite-desktop/releases/latest/download/stable-latest.json"]
+    }
+  }
+}
