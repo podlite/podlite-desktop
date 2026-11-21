@@ -261,7 +261,8 @@ mod tests {
         let b = sub.join("b.podlite");
         std::fs::rename(&a, &b).unwrap();
         let renamed = next(&rx, &b);
-        assert!(renamed.iter().any(|p| p.ends_with("inc/a.podlite")), "{renamed:?}");
+        // as a path: Windows tells it with its own separator
+        assert!(renamed.iter().any(|p| Path::new(p).ends_with("inc/a.podlite")), "{renamed:?}");
         std::fs::remove_dir_all(&sub).unwrap();
         next(&rx, &sub);
     }
