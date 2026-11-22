@@ -564,11 +564,12 @@ pub(crate) fn run_command(app: &AppHandle, id: &str, source: Option<String>) {
         Action::ToggleOpenInPreview => shell.set_open_in_preview(!shell.open_in_preview()),
         Action::Open(from) => open_with_dialog(app, from),
         Action::Quit => app.exit(0),
-        Action::NewWindow => {
+        // from a window's keys (a synchronous command) or the menu's event handler: built off the call (windows.rs)
+        Action::NewWindow => windows::off_the_call(app, |app| {
             if let Err(e) = windows::open_window(app, None, None) {
                 windows::log(format!("no new window: {e}"));
             }
-        }
+        }),
         // Close Window asks the window to close, which goes where its close button goes (the unsaved question)
         Action::Close(label) => {
             if let Some(w) = window(&label) {

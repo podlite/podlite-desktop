@@ -215,7 +215,7 @@ impl Shell {
         let Some(path) = self.docs(label).and_then(|d| d.decline(offer_id)) else { return };
         let reopen = self.release(&path, label);
         if reopen {
-            open_file(app, None, &path);
+            off_the_call(app, move |app| open_file(app, None, &path));
         }
     }
 
@@ -245,7 +245,8 @@ impl Shell {
             self.changed();
         }
         if reopen {
-            open_file(app, None, target);
+            let target = target.to_path_buf();
+            off_the_call(app, move |app| open_file(app, None, &target));
         }
     }
 
@@ -337,8 +338,9 @@ impl Shell {
         let waiting = self.registry.lock().unwrap().remove(label);
         self.windows.lock().unwrap().remove(label);
         self.changed();
+        // from the window's event handler: the new windows are built off it
         for (path, _) in waiting {
-            open_file(app, None, &path);
+            off_the_call(app, move |app| open_file(app, None, &path));
         }
     }
 
@@ -698,6 +700,18 @@ fn place(window: &WebviewWindow, geometry: &Geometry) {
 // Makes a window. With an entry of the session it gets that place and editor state; with a file, an offer of it waits
 // for the window to take it. A file that is gone leaves the window empty without a word; another refusal is said in
 // the window.
+// Windows: a webview built inside a synchronous command or an event handler never gets its page — WebView2 waits for the
+// thread the call holds (Tauri's own warning on WebviewWindowBuilder::new; measured in the Windows VM, plan D-86: Ctrl+N
+// gave a white window). A window made from such a place is built from a thread of its own; elsewhere it is built at once.
+pub fn off_the_call(app: &AppHandle, make: impl FnOnce(&AppHandle) + Send + 'static) {
+    if cfg!(windows) {
+        let app = app.clone();
+        tauri::async_runtime::spawn_blocking(move || make(&app));
+    } else {
+        make(app);
+    }
+}
+
 pub fn open_window(app: &AppHandle, entry: Option<&WindowEntry>, file: Option<&Path>) -> tauri::Result<String> {
     let label = app.state::<Arc<Shell>>().registry.lock().unwrap().new_label();
     make_window(app, label, entry, file)
