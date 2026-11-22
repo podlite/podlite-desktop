@@ -64,6 +64,16 @@ fn label_number(label: &str) -> u64 {
     label.trim_start_matches('w').parse().unwrap_or(u64::MAX)
 }
 
+// A window that closes lets go of the app menu first: on Windows it would take the menu of every window with it
+// (win_menu.rs). Called on the window's own thread, where its close is decided.
+#[cfg_attr(not(windows), allow(unused_variables))]
+fn let_go_of_menu(app: &AppHandle, label: &str) {
+    #[cfg(windows)]
+    if let Some(window) = app.get_webview_window(label) {
+        crate::win_menu::detach(&window);
+    }
+}
+
 pub fn log(line: impl AsRef<str>) {
     eprintln!("podlite session: {}", line.as_ref());
 }
@@ -581,18 +591,19 @@ impl Shell {
     // asked about its unsaved text, once; its yes lets the next close through (exit.rs, Closes).
     fn close_requested(&self, app: &AppHandle, label: &str, api: &tauri::CloseRequestApi) {
         if cfg!(feature = "red-close") {
-            return;
+            return let_go_of_menu(app, label);
         }
         // a page not listening yet holds no text anyone typed, and would never answer: the window closes
         let ready = self.windows.lock().unwrap().get(label).is_some_and(|w| w.ready);
         if !ready {
+            let_go_of_menu(app, label);
             return log(format!("close {label}: the page does not listen yet"));
         }
         let quitting = self.barrier.lock().unwrap().holds_closes();
         let on = self.closes.lock().unwrap().requested(label, quitting);
         log(format!("close {label}: {on:?}"));
         match on {
-            OnClose::Let => {}
+            OnClose::Let => let_go_of_menu(app, label),
             OnClose::Hold => api.prevent_close(),
             OnClose::Ask(request) => {
                 api.prevent_close();

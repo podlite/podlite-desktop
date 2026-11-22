@@ -16,6 +16,8 @@ mod update;
 mod watch;
 #[cfg(windows)]
 mod win_fs;
+#[cfg(windows)]
+mod win_menu;
 mod windows;
 
 use base64::Engine;
