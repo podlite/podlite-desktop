@@ -350,6 +350,9 @@ async fn save_file(
         tell_error(&window, message.clone(), "Close it there, or save under another name.".into());
         return Ok(SaveResult::Failed { message });
     }
+    // control build for the checks: every save writes nothing, so a check that compares the saved bytes turns red
+    #[cfg(feature = "red-save-empty")]
+    let content = String::new();
     let result = docs.save(&target, &content, generation);
     let written = match &result {
         Ok(Some((written, _, _))) => Some(written.clone()),
