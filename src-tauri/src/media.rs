@@ -309,23 +309,21 @@ mod tests {
         assert_eq!(fs::read(media.join("shot.png")).unwrap(), b"theirs", "their file is not removed");
     }
 
-    // Windows: a name held open without sharing cannot be looked at; what may be ours is kept and said
+    // Windows: a folder put at the name cannot be opened as a file, so it cannot be told apart; it is kept and said
     #[cfg(windows)]
     #[test]
     fn a_name_that_cannot_be_looked_at_is_kept_and_said() {
-        use std::os::windows::fs::OpenOptionsExt;
         let dir = tempfile::tempdir().unwrap();
         let media = dir.path().join("media");
-        let held = std::rc::Rc::new(RefCell::new(None));
-        let keep = held.clone();
+        let aside = dir.path().join("aside.png");
         fail_the_write(move |target| {
-            *keep.borrow_mut() = Some(fs::OpenOptions::new().read(true).share_mode(0).open(target).unwrap());
+            fs::rename(target, &aside).unwrap();
+            fs::create_dir(target).unwrap();
         });
         let failed = save_media_with(&media, "shot.png", b"new", Way::Write, &mut |_| {});
         let said = failed.unwrap_err().to_string();
         assert!(said.contains("may be left"), "{said}");
-        drop(held.borrow_mut().take());
-        assert!(media.join("shot.png").exists(), "not removed while it could not be told");
+        assert!(media.join("shot.png").is_dir(), "what is at the name is not removed while it could not be told");
     }
 
     use super::*;
