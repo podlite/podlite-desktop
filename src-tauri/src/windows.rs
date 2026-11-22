@@ -408,9 +408,14 @@ impl Shell {
 
     // the answer of a window to the quit question
     pub fn quit_answer(self: &Arc<Self>, app: &AppHandle, label: &str, attempt: u64, ready: bool, reason: &str) {
+        // the control's own fault is the early close; the window still lets go of the menu first, on its own thread
         if cfg!(feature = "red-barrier") && ready {
             if let Some(window) = app.get_webview_window(label) {
-                let _ = window.destroy();
+                let (app, label, w) = (app.clone(), label.to_string(), window.clone());
+                let _ = window.run_on_main_thread(move || {
+                    let_go_of_menu(&app, &label);
+                    let _ = w.destroy();
+                });
             }
         }
         let outcome = self.barrier.lock().unwrap().answer(attempt, label, ready, reason, self.now());
