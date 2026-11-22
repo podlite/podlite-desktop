@@ -65,6 +65,13 @@ impl Printer for Arc<TauriPrinter> {
             builder = builder.focused(false).focusable(false).position(-20000.0, -20000.0);
         }
         let window = builder.build().map_err(|e| format!("no print window: {e}"))?;
+        // the print window gets the app menu too; it lets go of it at once, or its end would take every window's menu
+        // (win_menu.rs). On the window's thread: this one is not it.
+        #[cfg(windows)]
+        {
+            let w = window.clone();
+            let _ = window.run_on_main_thread(move || crate::win_menu::detach(&w));
+        }
         let (tx, rx) = mpsc::channel();
         window.on_window_event(move |event| {
             if matches!(event, WindowEvent::Destroyed) {
