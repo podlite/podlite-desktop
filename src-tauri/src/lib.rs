@@ -236,6 +236,13 @@ fn in_dialog<T>(window: &WebviewWindow, show: impl FnOnce() -> T) -> T {
     shell.dialog(window.label(), true);
     let result = show();
     shell.dialog(window.label(), false);
+    // Windows: when the dialog goes, the keyboard comes back to the window's frame and not to its page — the page says it
+    // has the focus, yet keys reach nothing until a click (measured in the Windows VM,: Ctrl+O after a
+    // cancelled Save As, two runs of two); the page is given the keys back
+    #[cfg(windows)]
+    {
+        let _ = AsRef::<tauri::Webview>::as_ref(window).set_focus();
+    }
     update::freed(window.app_handle());
     result
 }
