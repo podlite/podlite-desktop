@@ -45,6 +45,8 @@ mod tests {
         fn CreateMenu() -> *mut c_void;
         fn AppendMenuW(menu: *mut c_void, flags: u32, id: usize, text: *const u16) -> i32;
         fn GetMenuItemCount(menu: *mut c_void) -> i32;
+        fn GetMenu(hwnd: *mut c_void) -> *mut c_void;
+        fn IsMenu(menu: *mut c_void) -> i32;
         fn DestroyMenu(menu: *mut c_void) -> i32;
     }
 
@@ -91,7 +93,7 @@ mod tests {
         // SAFETY: handles made above on this thread
         unsafe {
             DestroyWindow(a);
-            assert_eq!(GetMenuItemCount(menu), -1, "the menu outlived the window that held it");
+            assert_eq!(IsMenu(menu), 0, "the menu outlived the window that held it");
             DestroyWindow(b);
         }
     }
@@ -103,7 +105,8 @@ mod tests {
         // SAFETY: handles made above on this thread
         unsafe {
             DestroyWindow(a);
-            assert_eq!(GetMenuItemCount(menu), 1, "the other window lost the menu");
+            assert_eq!(GetMenu(b), menu, "the other window no longer holds the menu");
+            assert_eq!(GetMenuItemCount(GetMenu(b)), 1, "the other window lost the menu");
             detach_hwnd(b);
             DestroyWindow(b);
             DestroyMenu(menu);
