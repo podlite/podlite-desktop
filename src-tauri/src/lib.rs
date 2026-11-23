@@ -15,6 +15,8 @@ mod system_open;
 mod update;
 mod watch;
 #[cfg(windows)]
+mod win_focus;
+#[cfg(windows)]
 mod win_fs;
 #[cfg(windows)]
 mod win_menu;
