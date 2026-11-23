@@ -798,13 +798,17 @@ fn make_window(
                 // Windows: a window that comes back to the front (after a dialog of its own, or from another app) has
                 // the keyboard on its frame, not on its page — the page says it has the focus, yet keys reach nothing
                 // until a click (measured in the Windows VM: focus=Tauri Window after a cancelled Save As).
-                // The page is given the keys once the activation is over: the call goes through the event loop.
+                // The page is given the keys once the activation is over (the call goes through the event loop), and
+                // only while the keyboard is on the frame: moving it to the page takes it off the frame, and an
+                // unconditional call answered that with another focus event, round and round.
                 #[cfg(windows)]
                 if *focused {
                     if let Some(window) = events.get_webview_window(&of) {
                         let page = window.clone();
                         let _ = window.run_on_main_thread(move || {
-                            let _ = AsRef::<tauri::Webview>::as_ref(&page).set_focus();
+                            if crate::win_focus::on_frame(&page) {
+                                let _ = AsRef::<tauri::Webview>::as_ref(&page).set_focus();
+                            }
                         });
                     }
                 }
