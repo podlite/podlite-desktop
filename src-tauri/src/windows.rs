@@ -807,6 +807,7 @@ fn make_window(
                         let page = window.clone();
                         let _ = window.run_on_main_thread(move || {
                             if crate::win_focus::on_frame(&page) {
+                                log(format!("focus {}: the keys go to the page", page.label()));
                                 let _ = AsRef::<tauri::Webview>::as_ref(&page).set_focus();
                             }
                         });
