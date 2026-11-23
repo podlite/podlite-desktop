@@ -689,13 +689,17 @@ fn watch_includes(
     shell.watch(window.label()).ok_or("no such window")?.watch(generation, roots)
 }
 
+// the config inside the app has no copyright (build.rs)
+fn copyright() -> Option<String> {
+    Some(env!("PODLITE_COPYRIGHT")).filter(|c| !c.is_empty()).map(String::from)
+}
+
 fn about_metadata(app: &AppHandle) -> AboutMetadata<'static> {
     let info = app.package_info();
     AboutMetadata {
         name: Some(info.name.clone()),
         version: Some(info.version.to_string()),
-        // the config in the app has no copyright (build.rs)
-        copyright: Some(env!("PODLITE_COPYRIGHT")).filter(|c| !c.is_empty()).map(String::from),
+        copyright: copyright(),
         website: Some(menu_spec::HOME_PAGE.to_string()),
         website_label: Some("podlite-desktop".to_string()),
         icon: app.default_window_icon().map(|i| i.clone().to_owned()),
@@ -853,7 +857,10 @@ mod tests {
         let config: serde_json::Value = serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
         let copyright = config["bundle"]["copyright"].as_str().unwrap();
         assert!(copyright.starts_with("Copyright"), "{copyright}");
-        assert_eq!(env!("PODLITE_COPYRIGHT"), copyright);
+        assert_eq!(super::copyright().as_deref(), Some(copyright));
+        let source = include_str!("lib.rs");
+        let about = &source[source.find("fn about_metadata").unwrap()..];
+        assert!(about[..about.find("\n}").unwrap()].contains("copyright: copyright(),"), "About takes the copyright");
     }
 
     // the window's key handler reaches the shell through these commands; a command left out of the handler list

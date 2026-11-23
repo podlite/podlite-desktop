@@ -12,7 +12,7 @@ use crate::{doc, save, watch, Changed, FilePayload};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use tauri::{AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, RunEvent, WebviewWindow, WindowEvent};
 
@@ -54,6 +54,8 @@ pub struct Shell {
     ticking: AtomicBool,
     // macOS waits for one answer to the quit it asked for (Dock, logout)
     system_waiting: AtomicBool,
+    // windows being built off the call (off_the_call): the last window gone does not end the app while one is on its way
+    on_the_way: AtomicUsize,
     closes: Mutex<Closes>,
     // the empty window the start made when it had nothing to open, until its page listens
     startup: Mutex<Option<String>>,
@@ -90,6 +92,7 @@ impl Shell {
             started: std::time::Instant::now(),
             ticking: AtomicBool::new(false),
             system_waiting: AtomicBool::new(false),
+            on_the_way: AtomicUsize::new(0),
             closes: Mutex::new(Closes::default()),
             startup: Mutex::new(None),
         }
@@ -703,13 +706,24 @@ fn place(window: &WebviewWindow, geometry: &Geometry) {
 // Windows: a webview built inside a synchronous command or an event handler never gets its page — WebView2 waits for the
 // thread the call holds (Tauri's own warning on WebviewWindowBuilder::new; measured on Windows: Ctrl+N
 // gave a white window). A window made from such a place is built from a thread of its own; elsewhere it is built at once.
+// While it is on its way the app is not ended by its last window going (on_run_event): the file a closing last window
+// had not taken would otherwise be lost to the exit (Luna's review of). If no window came of it and
+// none is left, the app ends as it would have.
 pub fn off_the_call(app: &AppHandle, make: impl FnOnce(&AppHandle) + Send + 'static) {
-    if cfg!(windows) {
-        let app = app.clone();
-        tauri::async_runtime::spawn_blocking(move || make(&app));
-    } else {
-        make(app);
+    if !cfg!(windows) {
+        return make(app);
     }
+    let app = app.clone();
+    let shell = Arc::clone(&app.state::<Arc<Shell>>());
+    shell.on_the_way.fetch_add(1, Ordering::SeqCst);
+    tauri::async_runtime::spawn_blocking(move || {
+        make(&app);
+        let left = shell.on_the_way.fetch_sub(1, Ordering::SeqCst) - 1;
+        if left == 0 && shell.labels().is_empty() && *shell.exit.lock().unwrap() == Exit::Running {
+            log("no window came of it and none is left: the app ends");
+            app.exit(0);
+        }
+    });
 }
 
 pub fn open_window(app: &AppHandle, entry: Option<&WindowEntry>, file: Option<&Path>) -> tauri::Result<String> {
@@ -980,6 +994,13 @@ pub fn on_run_event(app: &AppHandle, event: &RunEvent) {
         // the last window closed: on macOS the app stays without windows, as Mac apps do (Electron did too)
         RunEvent::ExitRequested { api, code: None, .. } if cfg!(target_os = "macos") => {
             log("the last window closed: the app stays");
+            api.prevent_exit();
+        }
+        // the last window closed while a window is on its way (off_the_call): the app waits for it
+        RunEvent::ExitRequested { api, code: None, .. }
+            if app.state::<Arc<Shell>>().on_the_way.load(Ordering::SeqCst) > 0 =>
+        {
+            log("the last window closed: a window is on its way, the app stays");
             api.prevent_exit();
         }
         RunEvent::ExitRequested { api, .. } => {
