@@ -236,6 +236,7 @@ fn in_dialog<T>(window: &WebviewWindow, show: impl FnOnce() -> T) -> T {
     shell.dialog(window.label(), true);
     let result = show();
     shell.dialog(window.label(), false);
+    windows::log(format!("dialog {}: closed", window.label()));
     update::freed(window.app_handle());
     result
 }
