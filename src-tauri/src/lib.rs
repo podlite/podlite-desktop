@@ -694,7 +694,8 @@ fn about_metadata(app: &AppHandle) -> AboutMetadata<'static> {
     AboutMetadata {
         name: Some(info.name.clone()),
         version: Some(info.version.to_string()),
-        copyright: app.config().bundle.copyright.clone(),
+        // the config in the app has no copyright (build.rs)
+        copyright: Some(env!("PODLITE_COPYRIGHT")).filter(|c| !c.is_empty()).map(String::from),
         website: Some(menu_spec::HOME_PAGE.to_string()),
         website_label: Some("podlite-desktop".to_string()),
         icon: app.default_window_icon().map(|i| i.clone().to_owned()),
@@ -845,6 +846,15 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // About on Windows and Linux shows the copyright of the config, which the config inside the app does not carry
+    #[test]
+    fn about_has_the_copyright_of_the_config() {
+        let config: serde_json::Value = serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+        let copyright = config["bundle"]["copyright"].as_str().unwrap();
+        assert!(copyright.starts_with("Copyright"), "{copyright}");
+        assert_eq!(env!("PODLITE_COPYRIGHT"), copyright);
+    }
 
     // the window's key handler reaches the shell through these commands; a command left out of the handler list
     // answers «unknown command» and the shortcut does nothing (live on Windows only)
