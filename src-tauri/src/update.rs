@@ -325,6 +325,14 @@ pub mod live {
                 *pending.package.lock().unwrap() = None;
                 return;
             }
+            // control build (D-86): the installer runs at once, the windows are not asked and their unsaved text is lost
+            if cfg!(feature = "red-update-nowait") {
+                pending.flow.lock().unwrap().started(0);
+                if let Err(e) = install(&app, 0) {
+                    log(format!("update: {e}"));
+                }
+                return;
+            }
             let flow = Arc::clone(&pending);
             shell.begin_update(&app, move |attempt| flow.flow.lock().unwrap().started(attempt));
         });
