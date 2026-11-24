@@ -410,7 +410,9 @@ const App = () => {
   }, [isTextChanged, filePath, isPreviewMode, isHalfPreviewMode])
 
   useEffect(() => {
-    getPlatform().setWindowTitle(windowTitle(getPaths(), filePath, isTextChanged))
+    // a control build of the closed kit drops the change mark (plan D-86: the title with its « *»)
+    const marked = import.meta.env.VITE_PODLITE_RED === 'title-mark' ? false : isTextChanged
+    getPlatform().setWindowTitle(windowTitle(getPaths(), filePath, marked))
   }, [isTextChanged, filePath])
 
   // a change of the view mode is part of what the session keeps
