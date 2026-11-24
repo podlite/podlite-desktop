@@ -54,7 +54,8 @@ pub struct Shell {
     ticking: AtomicBool,
     // macOS waits for one answer to the quit it asked for (Dock, logout)
     system_waiting: AtomicBool,
-    // windows being built off the call (off_the_call): the last window gone does not end the app while one is on its way
+    // windows whose Tauri window is being built off the call (off_the_call): the last window gone does not end the app
+    // while one is on its way
     on_the_way: AtomicUsize,
     closes: Mutex<Closes>,
     // the empty window the start made when it had nothing to open, until its page listens
@@ -218,7 +219,7 @@ impl Shell {
         let Some(path) = self.docs(label).and_then(|d| d.decline(offer_id)) else { return };
         let reopen = self.release(&path, label);
         if reopen {
-            off_the_call(app, move |app| open_file(app, None, &path));
+            open_file(app, None, &path);
         }
     }
 
@@ -248,8 +249,7 @@ impl Shell {
             self.changed();
         }
         if reopen {
-            let target = target.to_path_buf();
-            off_the_call(app, move |app| open_file(app, None, &target));
+            open_file(app, None, target);
         }
     }
 
@@ -341,10 +341,12 @@ impl Shell {
         let waiting = self.registry.lock().unwrap().remove(label);
         self.windows.lock().unwrap().remove(label);
         self.changed();
-        // from the window's event handler: the new windows are built off it
-        for (path, _) in waiting {
-            off_the_call(app, move |app| open_file(app, None, &path));
-        }
+        // from the window's event handler (off_the_call)
+        inside_a_call(|| {
+            for (path, _) in waiting {
+                open_file(app, None, &path);
+            }
+        });
     }
 
     // An exit request (the Quit item, the last window on Windows and Linux): held and turned into an attempt of the
@@ -705,12 +707,24 @@ fn place(window: &WebviewWindow, geometry: &Geometry) {
 // the window.
 // Windows: a webview built inside a synchronous command or an event handler never gets its page — WebView2 waits for the
 // thread the call holds (Tauri's own warning on WebviewWindowBuilder::new; measured on Windows: Ctrl+N
-// gave a white window). A window made from such a place is built from a thread of its own; elsewhere it is built at once.
-// While it is on its way the app is not ended by its last window going (on_run_event): the file a closing last window
-// had not taken would otherwise be lost to the exit (Luna's review of). If no window came of it and
-// none is left, the app ends as it would have.
-pub fn off_the_call(app: &AppHandle, make: impl FnOnce(&AppHandle) + Send + 'static) {
-    if !cfg!(windows) {
+// gave a white window). Such a call marks itself (inside_a_call), and make_window then builds the Tauri window from a
+// thread of its own; everything the registry, the session and the quit protocol see is done before, in the call, as on
+// the other systems (a window whose Tauri window is on its way is to them a window whose page does not listen yet).
+// While one is on its way the app is not ended by its last window going (on_run_event); if no window came of it and
+// none is left, the app ends as it would have. Everywhere else the build is made at once.
+thread_local! {
+    static INSIDE_A_CALL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+pub fn inside_a_call<T>(run: impl FnOnce() -> T) -> T {
+    let before = INSIDE_A_CALL.with(|c| c.replace(true));
+    let result = run();
+    INSIDE_A_CALL.with(|c| c.set(before));
+    result
+}
+
+fn off_the_call(app: &AppHandle, make: impl FnOnce(&AppHandle) + Send + 'static) {
+    if !cfg!(windows) || !INSIDE_A_CALL.with(|c| c.get()) {
         return make(app);
     }
     let app = app.clone();
@@ -792,18 +806,32 @@ fn make_window(
             }
         }
     }
-    let window = match crate::build_window(app, &label) {
+    let made = label.clone();
+    off_the_call(app, move |app| build(app, &made, geometry, refused));
+    Ok(label)
+}
+
+// The Tauri window of a window already in the registry (make_window), with its place, its events and the message about
+// its file
+fn build(app: &AppHandle, label: &str, geometry: Geometry, refused: Option<(PathBuf, std::io::Error)>) {
+    let shell = app.state::<Arc<Shell>>();
+    let window = match crate::build_window(app, label) {
         Ok(window) => window,
         Err(e) => {
-            // no window was made: nothing of it stays in the registry or the session
-            shell.registry.lock().unwrap().remove(&label);
-            shell.windows.lock().unwrap().remove(&label);
-            return Err(e);
+            // no window was made: nothing of it stays in the registry or the session, and a quit attempt that asks it
+            // goes on as for a window gone
+            log(format!("no window {label}: {e}"));
+            shell.registry.lock().unwrap().remove(label);
+            shell.windows.lock().unwrap().remove(label);
+            let outcome = shell.barrier.lock().unwrap().gone(label);
+            shell.apply(app, outcome);
+            shell.changed();
+            return;
         }
     };
     place(&window, &geometry);
     let events = app.clone();
-    let of = label.clone();
+    let of = label.to_string();
     window.on_window_event(move |event| {
         let shell = events.state::<Arc<Shell>>();
         match event {
@@ -822,7 +850,6 @@ fn make_window(
         crate::tell_error(&window, format!("Cannot open {}", crate::file_name(&path)), crate::read_error_detail(&e));
     }
     shell.changed();
-    Ok(label)
 }
 
 // A file asked for from a window (or from the command line, with no window): the window that has it is shown; an
@@ -840,7 +867,8 @@ pub fn open_file(app: &AppHandle, from: Option<&str>, path: &Path) {
             }
         }
         OpenTo::AfterSave => shell.registry.lock().unwrap().open_after_save(&target),
-        OpenTo::Into(label) if app.get_webview_window(&label).is_none() => {
+        // a label the shell has no window for yet is a new window (its Tauri window may be on its way, off_the_call)
+        OpenTo::Into(label) if !shell.windows.lock().unwrap().contains_key(&label) => {
             // a file that cannot be read makes no window: the message goes to the window the Open came from
             let from_window = from.and_then(|f| app.get_webview_window(f));
             if let (Some(window), Err(e)) = (from_window, std::fs::File::open(path)) {
@@ -1062,6 +1090,20 @@ pub fn import(app: &AppHandle) -> Session {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // the mark that makes make_window build off the call holds for the marked run only, on its own thread
+    #[test]
+    fn inside_a_call_marks_its_own_run_and_thread_only() {
+        let inside = || INSIDE_A_CALL.with(|c| c.get());
+        assert!(!inside());
+        inside_a_call(|| {
+            assert!(inside());
+            inside_a_call(|| assert!(inside()));
+            assert!(inside(), "a nested run leaves the outer one marked");
+            assert!(!std::thread::spawn(move || INSIDE_A_CALL.with(|c| c.get())).join().unwrap());
+        });
+        assert!(!inside());
+    }
 
     #[test]
     fn the_inner_size_is_the_kept_outer_size_less_the_frame_in_logical_units() {
