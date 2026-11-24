@@ -8,6 +8,32 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 static TEMP_SERIAL: AtomicU64 = AtomicU64::new(0);
 
+// Windows: a program that reads the document without sharing it for delete (an indexer, a sync client, another editor)
+// makes the rename over it fail with ERROR_ACCESS_DENIED (5) or ERROR_SHARING_VIOLATION (32) while it holds it; Electron
+// wrote in place and was not refused (measured in the Windows VM, plan D-86, 23.11.2026: Node's writeFileSync went
+// through such a reader, a rename did not). Such reads are short, so the rename is tried again a bounded number of
+// times before the save fails as before (decision: research/D-86-save-reader-2026-11-22/DECISION.podlite).
+const RENAME_TRIES: u32 = if cfg!(feature = "red-noretry") { 1 } else { 20 };
+const RENAME_WAIT: std::time::Duration = std::time::Duration::from_millis(100);
+
+fn refused_by_a_reader(e: &io::Error) -> bool {
+    cfg!(windows) && matches!(e.raw_os_error(), Some(5) | Some(32))
+}
+
+// the rename, tried up to `tries` times while a reader refuses it; `between` runs before each try again with its number
+fn rename_with(from: &Path, to: &Path, tries: u32, between: &mut dyn FnMut(u32)) -> io::Result<()> {
+    let mut tried = 1;
+    loop {
+        match fs::rename(from, to) {
+            Err(e) if tried < tries && refused_by_a_reader(&e) => {
+                between(tried);
+                tried += 1;
+            }
+            done => return done,
+        }
+    }
+}
+
 // The file a save writes: a link is followed, so the file it points to is replaced and the link stays a link
 pub fn save_target(path: &Path) -> io::Result<PathBuf> {
     match fs::canonicalize(path) {
@@ -65,7 +91,7 @@ pub fn write_atomically(path: &Path, bytes: &[u8]) -> io::Result<PathBuf> {
     let temp = dir.join(format!(".{name}.podlite-save-{}-{serial}", std::process::id()));
     let result = write_temp(&temp, bytes)
         .and_then(|()| if existing.is_some() { carry_metadata(&target, &temp) } else { Ok(()) })
-        .and_then(|()| fs::rename(&temp, &target));
+        .and_then(|()| rename_with(&temp, &target, RENAME_TRIES, &mut |_| std::thread::sleep(RENAME_WAIT)));
     if let Err(e) = result {
         let _ = fs::remove_file(&temp);
         return Err(e);
@@ -80,6 +106,59 @@ pub fn write_atomically(path: &Path, bytes: &[u8]) -> io::Result<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // a reader that holds the document open shared for read and write but not for delete, as an indexer or a sync
+    // client may (FILE_SHARE_READ | FILE_SHARE_WRITE)
+    #[cfg(windows)]
+    fn reader(path: &Path) -> File {
+        use std::os::windows::fs::OpenOptionsExt;
+        OpenOptions::new().read(true).share_mode(0x1 | 0x2).open(path).unwrap()
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_reader_that_lets_go_while_the_rename_is_tried_again_does_not_fail_the_save() {
+        let dir = tempfile::tempdir().unwrap();
+        let (target, temp) = (dir.path().join("a.podlite"), dir.path().join("a.tmp"));
+        fs::write(&target, "old").unwrap();
+        fs::write(&temp, "new").unwrap();
+        let mut held = Some(reader(&target));
+        let mut seen = Vec::new();
+        rename_with(&temp, &target, 5, &mut |n| {
+            seen.push(n);
+            if n == 2 {
+                held = None;
+            }
+        })
+        .unwrap();
+        assert_eq!(seen, vec![1, 2], "refused twice while held, then through");
+        assert_eq!(fs::read_to_string(&target).unwrap(), "new");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_reader_that_holds_past_the_tries_fails_the_save_and_keeps_the_old_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let (target, temp) = (dir.path().join("a.podlite"), dir.path().join("a.tmp"));
+        fs::write(&target, "old").unwrap();
+        fs::write(&temp, "new").unwrap();
+        let _held = reader(&target);
+        let mut seen = 0;
+        let e = rename_with(&temp, &target, 4, &mut |_| seen += 1).unwrap_err();
+        assert!(matches!(e.raw_os_error(), Some(5) | Some(32)), "{e:?}");
+        assert_eq!(seen, 3, "tried four times");
+        assert_eq!(fs::read_to_string(&target).unwrap(), "old");
+    }
+
+    // only a reader's refusal is tried again: any other failure answers at once
+    #[test]
+    fn another_failure_of_the_rename_is_not_tried_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut seen = 0;
+        let e = rename_with(&dir.path().join("none"), &dir.path().join("b"), 5, &mut |_| seen += 1).unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::NotFound);
+        assert_eq!(seen, 0);
+    }
     #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
 
