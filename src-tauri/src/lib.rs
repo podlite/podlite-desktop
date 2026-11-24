@@ -284,7 +284,7 @@ fn document_opened(
 // the window did not take an offer (Cancel, a failed save): the file it was for is free again
 #[tauri::command]
 fn document_declined(app: AppHandle, window: WebviewWindow, shell: tauri::State<Arc<windows::Shell>>, offer_id: u64) {
-    shell.decline(&app, window.label(), offer_id);
+    windows::inside_a_call(|| shell.decline(&app, window.label(), offer_id));
 }
 
 // what the editor of the window shows now, for the session
@@ -565,12 +565,11 @@ pub(crate) fn run_command(app: &AppHandle, id: &str, source: Option<String>) {
         Action::ToggleOpenInPreview => shell.set_open_in_preview(!shell.open_in_preview()),
         Action::Open(from) => open_with_dialog(app, from),
         Action::Quit => app.exit(0),
-        // from a window's keys (a synchronous command) or the menu's event handler: built off the call (windows.rs)
-        Action::NewWindow => windows::off_the_call(app, |app| {
+        Action::NewWindow => {
             if let Err(e) = windows::open_window(app, None, None) {
                 windows::log(format!("no new window: {e}"));
             }
-        }),
+        }
         // Close Window asks the window to close, which goes where its close button goes (the unsaved question)
         Action::Close(label) => {
             if let Some(w) = window(&label) {
@@ -602,7 +601,8 @@ pub(crate) fn run_command(app: &AppHandle, id: &str, source: Option<String>) {
 // known from Tauri; what it may send and when is decided with the rest (menu_spec.rs decide)
 #[tauri::command]
 fn menu_command(app: AppHandle, window: WebviewWindow, id: String) {
-    run_command(&app, &id, Some(window.label().to_string()));
+    // a synchronous command: a window it makes is built off the call (windows.rs off_the_call)
+    windows::inside_a_call(|| run_command(&app, &id, Some(window.label().to_string())));
 }
 
 // what the window's key handler takes: the commands with a shortcut, and whether it runs on this system
@@ -789,7 +789,7 @@ pub fn run() {
         // a menu item tells the window it is for (the focused one, else the last focused) the event the interface
         // listens to under the same name
         // a menu item runs its command (menu_spec.rs); window commands go to the focused window, else the last focused
-        .on_menu_event(|app, event| run_command(app, event.id().as_ref(), None))
+        .on_menu_event(|app, event| windows::inside_a_call(|| run_command(app, event.id().as_ref(), None)))
         .setup(|app| {
             let session = windows::import(app.handle());
             let writer = session::Writer::start(windows::session_dir(app.handle()), windows::log);
