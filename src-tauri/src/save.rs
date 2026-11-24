@@ -137,7 +137,7 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
-    fn a_reader_that_holds_past_the_tries_fails_the_save_and_keeps_the_old_file() {
+    fn a_reader_that_holds_past_the_tries_fails_the_rename_and_keeps_the_old_file() {
         let dir = tempfile::tempdir().unwrap();
         let (target, temp) = (dir.path().join("a.podlite"), dir.path().join("a.tmp"));
         fs::write(&target, "old").unwrap();
