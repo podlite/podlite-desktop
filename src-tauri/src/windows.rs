@@ -723,7 +723,11 @@ pub fn inside_a_call<T>(run: impl FnOnce() -> T) -> T {
     result
 }
 
-fn off_the_call(app: &AppHandle, make: impl FnOnce(&AppHandle) + Send + 'static) {
+// A build made at once answers how it went; one off the call answers Ok and tells its failure itself (build).
+fn off_the_call(
+    app: &AppHandle,
+    make: impl FnOnce(&AppHandle) -> tauri::Result<()> + Send + 'static,
+) -> tauri::Result<()> {
     if !cfg!(windows) || !INSIDE_A_CALL.with(|c| c.get()) {
         return make(app);
     }
@@ -731,13 +735,14 @@ fn off_the_call(app: &AppHandle, make: impl FnOnce(&AppHandle) + Send + 'static)
     let shell = Arc::clone(&app.state::<Arc<Shell>>());
     shell.on_the_way.fetch_add(1, Ordering::SeqCst);
     tauri::async_runtime::spawn_blocking(move || {
-        make(&app);
+        let _ = make(&app);
         let left = shell.on_the_way.fetch_sub(1, Ordering::SeqCst) - 1;
         if left == 0 && shell.labels().is_empty() && *shell.exit.lock().unwrap() == Exit::Running {
             log("no window came of it and none is left: the app ends");
             app.exit(0);
         }
     });
+    Ok(())
 }
 
 pub fn open_window(app: &AppHandle, entry: Option<&WindowEntry>, file: Option<&Path>) -> tauri::Result<String> {
@@ -807,13 +812,18 @@ fn make_window(
         }
     }
     let made = label.clone();
-    off_the_call(app, move |app| build(app, &made, geometry, refused));
+    off_the_call(app, move |app| build(app, &made, geometry, refused))?;
     Ok(label)
 }
 
 // The Tauri window of a window already in the registry (make_window), with its place, its events and the message about
 // its file
-fn build(app: &AppHandle, label: &str, geometry: Geometry, refused: Option<(PathBuf, std::io::Error)>) {
+fn build(
+    app: &AppHandle,
+    label: &str,
+    geometry: Geometry,
+    refused: Option<(PathBuf, std::io::Error)>,
+) -> tauri::Result<()> {
     let shell = app.state::<Arc<Shell>>();
     let window = match crate::build_window(app, label) {
         Ok(window) => window,
@@ -826,7 +836,7 @@ fn build(app: &AppHandle, label: &str, geometry: Geometry, refused: Option<(Path
             let outcome = shell.barrier.lock().unwrap().gone(label);
             shell.apply(app, outcome);
             shell.changed();
-            return;
+            return Err(e);
         }
     };
     place(&window, &geometry);
@@ -850,6 +860,7 @@ fn build(app: &AppHandle, label: &str, geometry: Geometry, refused: Option<(Path
         crate::tell_error(&window, format!("Cannot open {}", crate::file_name(&path)), crate::read_error_detail(&e));
     }
     shell.changed();
+    Ok(())
 }
 
 // A file asked for from a window (or from the command line, with no window): the window that has it is shown; an
@@ -988,6 +999,8 @@ pub fn carry_out_requests(app: &AppHandle) {
                     let _ = window.show();
                     let _ = window.set_focus();
                 }
+                // a window whose Tauri window is on its way (off_the_call) comes to the front as it is made
+                None if !shell.labels().is_empty() => {}
                 None => {
                     if let Err(e) = open_window(app, None, None) {
                         log(format!("no window on activation: {e}"));
