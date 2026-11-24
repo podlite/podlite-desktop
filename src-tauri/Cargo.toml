@@ -80,6 +80,8 @@ red-barrier = []
 red-keys-double = []
 # control build for the Windows checks: a save writes an empty file
 red-save-empty = []
+# control build for Windows: the rename of a save is tried once, as before the retry for a reader that does not share delete
+red-noretry = []
 # the Mac App Store build: no single-instance plugin
 store = []
 # control build for opening files: the start makes its empty window before the files that came, and sends them to new windows
