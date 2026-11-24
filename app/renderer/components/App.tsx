@@ -244,10 +244,12 @@ const exportFailed = async (target: string, error: unknown) => {
   })
 }
 
-// control builds of the acceptance kit (plan D-84): the HTML export loses its formula, or draws another one
+// control builds of the acceptance kit (plan D-84): the HTML export loses its formula, or draws another one; (plan D-86)
+// its file: addresses lose the drive letter, as they did before plan D-101
 const exportSource = (text: string) =>
   import.meta.env.VITE_PODLITE_RED === 'export-formula' ? text.replace(/^(=formula\n).*$/m, '$1x^2') : text
 const exportedHtml = (html: string) => {
+  if (import.meta.env.VITE_PODLITE_RED === 'export-file-url') return html.replace(/file:\/\/\/[A-Za-z]:\//g, 'file:///')
   if (import.meta.env.VITE_PODLITE_RED !== 'export-html') return html
   const doc = new DOMParser().parseFromString(html, 'text/html')
   doc.querySelectorAll('.formula').forEach(formula => formula.remove())
