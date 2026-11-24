@@ -82,6 +82,8 @@ red-keys-double = []
 red-save-empty = []
 # control build for Windows: the rename of a save is tried once, as before the retry for a reader that does not share delete
 red-noretry = []
+# control build for Windows: Restart to Update runs the installer at once, without asking the windows
+red-update-nowait = []
 # the Mac App Store build: no single-instance plugin
 store = []
 # control build for opening files: the start makes its empty window before the files that came, and sends them to new windows
