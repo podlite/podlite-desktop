@@ -3,9 +3,9 @@
 // time, and the answer to a range request for the big video. It starts each video muted (play, never a jump in time),
 // and a button of its own jumps the big video forward, so the kit can press it and see playing go on from there. Three control builds break it on purpose: a video paused
 // as soon as it plays, a picture read from another file of the same size, a range asked one byte later than the kit reckons.
-// A video read into a Blob (Linux, plan D-87 Р3) is named by the file it was read from, its range asked of that file's
+// A video read into memory (Linux, plan D-87 Р3) is named by the file it was read from, its range asked of that file's
 // asset address; each video line carries its source line, the frames shown (or decoded, where the engine counts no
-// shown ones) and, for a Blob, the SHA-256 of the bytes it plays.
+// shown ones) and, for a video played from memory, the SHA-256 of the bytes it plays.
 
 import { videoOrigins } from './utils/image-src'
 import { getPlatform } from './platform'
@@ -80,7 +80,8 @@ export const startMediaProbe = (red: string | undefined) => {
         }
         video.play().catch(() => {})
       }
-      if (src.startsWith('blob:') && !played.has(src)) {
+      const fromMemory = /^(blob|data):/.test(src)
+      if (fromMemory && !played.has(src)) {
         played.set(src, '')
         fetch(src)
           .then(r => r.arrayBuffer())
@@ -98,12 +99,12 @@ export const startMediaProbe = (red: string | undefined) => {
         `video ${nameOf(origin)} rs=${video.readyState} t=${video.currentTime.toFixed(2)} seekable=${end(
           video.seekable,
         )} buffered=${end(video.buffered)} line=${line} ${frames} from=${src.slice(0, 5)}${
-          src.startsWith('blob:') ? ` sha=${played.get(src)}` : ''
+          fromMemory ? ` sha=${played.get(src)}` : ''
         }`,
       )
       if (!range && /big/.test(origin)) {
         range = 'asking'
-        // the range is the asset protocol's answer for the file, also when the video plays from a Blob
+        // the range is the asset protocol's answer for the file, also when the video plays from memory
         const asset = origin.startsWith('file://') ? getPlatform().mediaUrl(origin) : origin
         fetch(asset, { headers: { Range: red === 'range-shift' ? 'bytes=1000001-1000100' : 'bytes=1000000-1000099' } })
           .then(async r => {

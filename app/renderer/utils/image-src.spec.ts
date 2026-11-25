@@ -70,21 +70,13 @@ describe('makeImageResolver with no main process', () => {
   })
 })
 
-// Videos read into Blobs (Linux, plan D-87 Р3): a loader of our own stands in for the shell's range reads
+// Videos read into Blobs and played from data: addresses (Linux, plan D-87 Р3): a loader of our own stands in for the
+// shell's range reads
 describe('makeImageResolver with a video loader', () => {
   const asset = (src: string) => `asset://localhost/${encodeURIComponent(src.slice(7))}`
-  let made: Blob[]
-  let revoked: string[]
-  beforeEach(() => {
-    made = []
-    revoked = []
-    vi.stubGlobal('URL', {
-      ...URL,
-      createObjectURL: (b: Blob) => (made.push(b), `blob:tauri://localhost/${made.length}`),
-      revokeObjectURL: (u: string) => revoked.push(u),
-    })
-  })
-  afterEach(() => vi.unstubAllGlobals())
+  // the bytes a data: address carries, and its fragment
+  const bytesOf = (url: string) => Buffer.from(url.slice(url.indexOf(',') + 1).split('#')[0], 'base64').length
+  const isData = (url: string, size: number) => url.startsWith('data:') && /#v\d+$/.test(url) && bytesOf(url) === size
   // a loader whose reads the test ends by hand: each read admits its size first, as the shell's does
   const handLoader = () => {
     const reads: { src: string; signal: AbortSignal; finish: (size?: number) => void }[] = []
@@ -116,11 +108,26 @@ describe('makeImageResolver with a video loader', () => {
     expect(load).toHaveBeenCalledTimes(1)
     expect(load.mock.calls[0][0]).toBe('file:///d/a.mp4')
     reads[0].finish(10)
-    expect(await one).toBe('blob:tauri://localhost/1')
-    expect(await two).toBe('blob:tauri://localhost/1')
-    expect(made).toHaveLength(1)
-    expect(made[0].size).toBe(10)
-    expect(videoOrigins.get('blob:tauri://localhost/1')).toBe('file:///d/a.mp4')
+    const url = await one
+    expect(isData(url, 10)).toBe(true)
+    expect(await two).toBe(url)
+    expect(videoOrigins.get(url)).toBe('file:///d/a.mp4')
+    images.dispose()
+  })
+
+  it('two files of equal bytes get addresses of their own, each naming its file', async () => {
+    const { load, reads } = handLoader()
+    const images = makeImageResolver(vi.fn(), asset, load)
+    const a = Promise.resolve(images.imageSrc('file:///d/a.mp4'))
+    const b = Promise.resolve(images.imageSrc('file:///e/b.mp4'))
+    await flush()
+    reads[0].finish(10)
+    await a
+    await flush()
+    reads[1].finish(10)
+    const [ua, ub] = [await a, await b]
+    expect(ua).not.toBe(ub)
+    expect([videoOrigins.get(ua), videoOrigins.get(ub)]).toEqual(['file:///d/a.mp4', 'file:///e/b.mp4'])
     images.dispose()
   })
 
@@ -138,7 +145,6 @@ describe('makeImageResolver with a video loader', () => {
     expect(await a).toBe(asset('file:///d/a.mp4'))
     expect(await b).toBe(asset('file:///d/b.mp4'))
     expect(load).toHaveBeenCalledTimes(1)
-    expect(made).toHaveLength(0)
   })
 
   it('a then after dispose starts no read and gives the asset address', async () => {
@@ -150,7 +156,7 @@ describe('makeImageResolver with a video loader', () => {
     expect(load).not.toHaveBeenCalled()
   })
 
-  it('a read finished after dispose makes no address and keeps no reservation', async () => {
+  it('a read finished after dispose makes no address', async () => {
     // this read is admitted before dispose, so only the check at publication can stop it
     let finish = () => {}
     const load = vi.fn(
@@ -166,7 +172,6 @@ describe('makeImageResolver with a video loader', () => {
     images.dispose()
     finish()
     expect(await a).toBe(asset('file:///d/a.mp4'))
-    expect(made).toHaveLength(0)
     expect([...videoOrigins.values()]).not.toContain('file:///d/a.mp4')
   })
 
@@ -179,7 +184,6 @@ describe('makeImageResolver with a video loader', () => {
     reads[0].finish(101)
     expect(await a).toBe(asset('file:///d/a.mp4'))
     expect(warn.mock.calls[0][0]).toMatch(/file limit/)
-    expect(made).toHaveLength(0)
     warn.mockRestore()
   })
 
@@ -190,7 +194,7 @@ describe('makeImageResolver with a video loader', () => {
     const a = Promise.resolve(images.imageSrc('file:///d/a.mp4'))
     await flush()
     reads[0].finish(60)
-    expect(await a).toBe('blob:tauri://localhost/1')
+    expect(isData(await a, 60)).toBe(true)
     const b = Promise.resolve(images.imageSrc('file:///d/b.mp4'))
     await flush()
     reads[1].finish(51)
@@ -202,31 +206,29 @@ describe('makeImageResolver with a video loader', () => {
     load.mockImplementationOnce(async (_src, { admit }) => (expect(admit(40)).toBe(true), null))
     const d = Promise.resolve(images.imageSrc('file:///d/d.mp4'))
     reads[2].finish(1)
-    expect(await c).toBe('blob:tauri://localhost/2')
+    expect(isData(await c, 1)).toBe(true)
     expect(await d).toBe(asset('file:///d/d.mp4'))
     const e = Promise.resolve(images.imageSrc('file:///d/e.mp4'))
     await flush()
     reads[3].finish(49)
-    expect(await e).toBe('blob:tauri://localhost/3')
+    expect(isData(await e, 49)).toBe(true)
     // the same file asked again is the same read, counted once
-    expect(await images.imageSrc('file:///d/a.mp4')).toBe('blob:tauri://localhost/1')
+    expect(await images.imageSrc('file:///d/a.mp4')).toBe(await a)
     expect(load).toHaveBeenCalledTimes(5)
     warn.mockRestore()
   })
 
-  it('dispose revokes its own addresses once each and forgets their origins; a refused read keeps the asset address', async () => {
+  it('dispose forgets the origins of its addresses; a refused read keeps the asset address', async () => {
     const { load, reads } = handLoader()
     const images = makeImageResolver(vi.fn(), asset, load)
     const a = Promise.resolve(images.imageSrc('file:///d/a.mp4'))
     await flush()
     reads[0].finish(10)
-    expect(await a).toBe('blob:tauri://localhost/1')
+    const url = await a
     load.mockImplementationOnce(async () => null)
     expect(await images.imageSrc('file:///d/b.mp4')).toBe(asset('file:///d/b.mp4'))
     images.dispose()
-    images.dispose()
-    expect(revoked).toEqual(['blob:tauri://localhost/1'])
-    expect(videoOrigins.has('blob:tauri://localhost/1')).toBe(false)
+    expect(videoOrigins.has(url)).toBe(false)
   })
 
   it('without a loader, or for a remote video, nothing changes: the address at once', () => {
