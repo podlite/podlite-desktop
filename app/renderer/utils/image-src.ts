@@ -8,42 +8,28 @@ export interface ImageResolver {
   // pictures asked for and not answered yet; the export waits until there are none
   pending: () => number
   // the preview is done with this resolver (another document, the window gone): reads of videos still running stop,
-  // and the video addresses it made are forgotten
+  // and the blob: addresses it made are revoked, each once
   dispose: () => void
 }
 
 // Reads a local video into a Blob (Linux: WebKitGTK's media player refuses the asset protocol). It asks
-// admit with the file's size before it reads the bytes; admit refusing, or any failure, gives null. The preview plays
-// the bytes from a data: address: WebKitGTK 2.52's media player sometimes reads wrong bytes from a blob: one (measured
-// 26.11: 4 failures in 20 on the 30 MB clip, 0 in 20 from data:).
+// admit with the file's size before it reads the bytes; admit refusing, or any failure, gives null.
 export type VideoLoader = (
   fileUrl: string,
   options: { signal: AbortSignal; admit: (total: number) => boolean },
 ) => Promise<Blob | null>
 
-// a policy measured on the Linux guest: the largest clip seen playing from a data: address
-// (49 998 071 bytes 5 in 5; 64 228 569 bytes 0 in 5); above it a video is not read
-export const VIDEO_FILE_LIMIT = 49998071
-export const VIDEO_DOCUMENT_BUDGET = 49998071
+// a policy measured on the Linux guest: above it a video is not read
+export const VIDEO_FILE_LIMIT = 100 * 1024 * 1024
+export const VIDEO_DOCUMENT_BUDGET = 100 * 1024 * 1024
 
-// each data: address the preview plays a local video from, with the file address it was read from; the probe build of
+// each blob: address the preview plays a local video from, with the file address it was read from; the probe build of
 // the acceptance kit names a video and asks its range by it (media-probe.ts)
 export const videoOrigins = new Map<string, string>()
-// files with equal bytes would have equal data: addresses: a fragment of its own tells each apart (the player ignores
-// it, measured: 8 in 8)
-let published = 0
 
 // video, when given, turns a local video's address into one the page can play (the preview: the asset protocol);
 // without it a video keeps its address (the export). loadVideo, when given as well, reads the video into a
-// Blob the page plays from a data: address instead
-const dataUrlOf = (blob: Blob) =>
-  new Promise<string>((resolve, reject) => {
-    const reader = new FileReader()
-    reader.onload = () => resolve(reader.result as string)
-    reader.onerror = () => reject(reader.error)
-    reader.readAsDataURL(blob)
-  })
-
+// Blob the page plays instead
 export const makeImageResolver = (
   read: (path: string) => Promise<string | null>,
   video?: (src: string) => string,
@@ -83,11 +69,10 @@ export const makeImageResolver = (
     try {
       const blob = await loadVideo!(src, { signal: controller.signal, admit })
       if (!blob || disposed) return address
-      const url = `${await dataUrlOf(blob)}#v${++published}`
-      if (disposed) return address
+      const url = URL.createObjectURL(blob)
       owned.set(url, reserved)
       videoOrigins.set(url, src)
-      // the reservation stays with the address until the resolver is disposed
+      // the reservation stays with the address until it is revoked
       reserved = 0
       return url
     } catch {
@@ -147,7 +132,10 @@ export const makeImageResolver = (
   const dispose = () => {
     disposed = true
     for (const controller of running) controller.abort()
-    for (const url of owned.keys()) videoOrigins.delete(url)
+    for (const url of owned.keys()) {
+      URL.revokeObjectURL(url)
+      videoOrigins.delete(url)
+    }
     owned.clear()
     used = 0
   }

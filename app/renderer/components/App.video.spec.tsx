@@ -1,6 +1,6 @@
-// The preview's local videos read into memory (Linux) across a change of document: the video of the new
-// document is mounted anew (its own element, never the old one with the old resolver's address), and a read of the
-// old document that ends late publishes nothing into the new one.
+// The preview's local videos read into Blobs (Linux) across a change of document: the video of the new
+// document is mounted anew (its own element, never the old one with an address the old resolver revoked), and a read
+// of the old document that ends late publishes nothing into the new one.
 import * as React from 'react'
 import * as ReactDOM from 'react-dom'
 import { act } from 'react-dom/test-utils'
@@ -19,6 +19,17 @@ const flush = () =>
   )
 
 describe('a local video in the preview, when the document changes', () => {
+  let made = 0
+  beforeEach(() => {
+    made = 0
+    vi.stubGlobal('URL', {
+      ...URL,
+      createObjectURL: () => `blob:tauri://localhost/${++made}`,
+      revokeObjectURL: () => {},
+    })
+  })
+  afterEach(() => vi.unstubAllGlobals())
+
   it('the new document mounts its own video; the old read ending late publishes nothing', async () => {
     const finish: Record<string, () => void> = {}
     const loader = (doc: string) => (src: string, { admit }: { signal: AbortSignal; admit: (n: number) => boolean }) =>
@@ -38,8 +49,7 @@ describe('a local video in the preview, when the document changes', () => {
       finish.a()
       await flush()
       const first = root.querySelector('video')!
-      const firstUrl = first.querySelector('source')!.getAttribute('src')!
-      expect(firstUrl).toMatch(/^data:.*#v\d+$/)
+      expect(first.querySelector('source')!.getAttribute('src')).toBe('blob:tauri://localhost/1')
       // the next document, at the same place in its text: the old resolver is disposed, the new one still reads
       const b = makeImageResolver(() => Promise.resolve(null), asset, loader('b'))
       a.dispose()
@@ -50,11 +60,9 @@ describe('a local video in the preview, when the document changes', () => {
       await flush()
       const second = root.querySelector('video')!
       expect(second).not.toBe(first)
-      const secondUrl = second.querySelector('source')!.getAttribute('src')!
-      expect(secondUrl).toMatch(/^data:.*#v\d+$/)
-      expect(secondUrl).not.toBe(firstUrl)
-      expect(videoOrigins.get(secondUrl)).toBe('file:///e/v.mp4')
-      expect(videoOrigins.has(firstUrl)).toBe(false)
+      expect(second.querySelector('source')!.getAttribute('src')).toBe('blob:tauri://localhost/2')
+      expect(videoOrigins.get('blob:tauri://localhost/2')).toBe('file:///e/v.mp4')
+      expect(videoOrigins.has('blob:tauri://localhost/1')).toBe(false)
       b.dispose()
     } finally {
       ReactDOM.unmountComponentAtNode(root)
@@ -79,6 +87,7 @@ describe('a local video in the preview, when the document changes', () => {
       a.dispose()
       finishA()
       await flush()
+      expect(made).toBe(0)
       expect([...videoOrigins.values()]).not.toContain('file:///d/v.mp4')
     } finally {
       ReactDOM.unmountComponentAtNode(root)
