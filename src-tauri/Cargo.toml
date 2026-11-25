@@ -23,6 +23,9 @@ tauri-plugin-single-instance = "=2.5.5"
 # updates of the direct-distribution release (plan D-85): only with the feature updater, so the development and store
 # builds carry no updater and need no feed or key
 tauri-plugin-updater = { version = "=2.14.1", optional = true }
+# WebDriver for the page checks of the Linux twins (plan D-87, fork Р1): only in a build asked with --features webdriver;
+# the development, release and store builds carry none
+tauri-plugin-webdriver = { version = "=0.2.4", optional = true }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 base64 = "0.22"
@@ -59,6 +62,8 @@ tempfile = "=3.27.0"
 devtools = ["tauri/devtools"]
 # the updater of the direct-distribution release (plan D-85): the release pipeline builds with it, nothing else does
 updater = ["dep:tauri-plugin-updater"]
+# the page reachable over WebDriver (port 4445 of the app itself) for the Linux twins of the closed kit (plan D-87)
+webdriver = ["dep:tauri-plugin-webdriver"]
 # control builds for the closed kit: the window built without its navigation guard, or without its new-window guard
 red-nav = []
 red-new-window = []

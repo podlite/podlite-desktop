@@ -781,6 +781,9 @@ pub fn run() {
     // without them the plugin cannot start
     #[cfg(feature = "updater")]
     let builder = builder.plugin(tauri_plugin_updater::Builder::new().build());
+    // the page over WebDriver, for the Linux twins of the closed kit only (plan D-87)
+    #[cfg(feature = "webdriver")]
+    let builder = builder.plugin(tauri_plugin_webdriver::init());
     builder
         // what comes from the system before the start waits here; it is there before any event (plan D-82)
         .manage(std::sync::Mutex::new(system_open::Receiver::default()))
