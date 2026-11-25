@@ -37,6 +37,7 @@ import { EditorSnapshot, makeSnapshotSender } from '../session-snapshot'
 import { windowTitle } from '../title'
 import { listenForShortcuts } from '../menu-keys'
 import { startMediaProbe } from '../media-probe'
+import { startVideoRetry } from '../video-retry'
 import { replaceVideos } from '../utils/pdf-video'
 import { outwardAddresses } from '../utils/outward'
 import { applyEdit, kept, Loaded } from '../utils/line-endings'
@@ -565,6 +566,9 @@ const App = () => {
       getPlatform().off('quit-blocked', onQuitBlocked)
     }
   }, [])
+
+  // where videos play from memory  (Linux), one that fails while it loads is loaded again
+  useEffect(() => (getPlatform().loadVideo ? startVideoRetry() : undefined), [])
 
   // the probe build of the acceptance kit writes what the preview's media do into the page
   useEffect(() => {
