@@ -30,7 +30,8 @@ export const fileUrl = (paths: Paths, path: string): string | null => {
   let p = path
   if (paths.kind === 'win32') {
     // the long-path forms name an ordinary drive or share; other device paths are not files a URL can name
-    if (/^\\\\\?\\[A-Za-z]:\\/.test(p)) p = p.slice(4)
+    // a control build of the acceptance kit keeps the drive's long-path form (a document's path after a save)
+    if (import.meta.env.VITE_PODLITE_RED !== 'file-url-verbatim' && /^\\\\\?\\[A-Za-z]:\\/.test(p)) p = p.slice(4)
     else if (/^\\\\\?\\UNC\\/i.test(p)) p = `\\\\${p.slice(8)}`
     else if (/^[\\/]{2}[?.][\\/]/.test(p)) return null
     const unc = p.match(/^[\\/]{2}([^\\/]+)[\\/]+([^\\/]+)(.*)$/)
