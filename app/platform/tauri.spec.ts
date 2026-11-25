@@ -1,5 +1,5 @@
-import { describe, it, expect, vi } from 'vitest'
-import { createTauriPlatform, startTauriPlatform, TauriApi } from './tauri'
+import { describe, it, expect, vi, afterEach } from 'vitest'
+import { createTauriPlatform, loadVideoByRanges, startTauriPlatform, TauriApi, videoFromBlobOf } from './tauri'
 import { getPlatform } from '../renderer/platform'
 
 // a Tauri that answers listen when the test says so
@@ -446,5 +446,158 @@ describe('the Tauri platform layer', () => {
     await startTauriPlatform(t.api)
     expect(getPlatform().homeDir()).toBe('/Users/me')
     expect(getPlatform().cwd()).toBe('/Users/me/docs')
+  })
+})
+
+// A local video read by bounded range requests into a Blob (plan D-87, Р3): a shell of our own answers the ranges
+describe('a video read by ranges', () => {
+  const R = 1024000
+  afterEach(() => vi.unstubAllGlobals())
+  type Answer = { status?: number; range?: string | null; body?: number; type?: string }
+  // the file: size bytes, each byte its offset modulo 251; answer(i, asked) may change what the i-th request gets
+  const shell = (size: number, answer: (i: number, from: number, to: number) => Answer = () => ({})) => {
+    const asked: { url: string; range: string }[] = []
+    const fetch = vi.fn(async (url: string, init: { headers: Record<string, string>; signal: AbortSignal }) => {
+      if (init.signal.aborted) throw new DOMException('aborted', 'AbortError')
+      const range = init.headers.Range
+      asked.push({ url, range })
+      const [, a, b] = /bytes=(\d+)-(\d+)/.exec(range)!.map(Number)
+      const end = Math.min(b, size - 1)
+      const o = answer(asked.length - 1, a, end)
+      const length = o.body ?? end - a + 1
+      const bytes = Uint8Array.from({ length }, (_, k) => (a + k) % 251)
+      return {
+        status: o.status ?? 206,
+        headers: new Headers({
+          ...(o.range === null ? {} : { 'content-range': o.range ?? `bytes ${a}-${end}/${size}` }),
+          'content-type': o.type ?? 'video/mp4',
+        }),
+        blob: async () => new Blob([bytes]),
+      }
+    })
+    vi.stubGlobal('fetch', fetch)
+    return { fetch, asked }
+  }
+  const api = { convertFileSrc: (p: string) => `asset://localhost/${encodeURIComponent(p)}` }
+  const run = (admit = (_: number) => true, signal = new AbortController().signal) =>
+    loadVideoByRanges(api)('file:///n/big film.mp4', { signal, admit })
+
+  it('asks the asset address part after part, bounded, and puts the parts together in order', async () => {
+    const size = 2 * R + 5
+    const { asked } = shell(size)
+    const admit = vi.fn(() => true)
+    const blob = await run(admit)
+    expect(asked.map(a => a.url)).toEqual(Array(3).fill('asset://localhost/%2Fn%2Fbig%20film.mp4'))
+    expect(asked.map(a => a.range)).toEqual([
+      `bytes=0-${R - 1}`,
+      `bytes=${R}-${2 * R - 1}`,
+      `bytes=${2 * R}-${3 * R - 1}`,
+    ])
+    expect(admit).toHaveBeenCalledWith(size)
+    expect(blob!.size).toBe(size)
+    expect(blob!.type).toBe('video/mp4')
+    // jsdom's Blob has no arrayBuffer
+    const buffer = await new Promise<ArrayBuffer>(resolve => {
+      const reader = new FileReader()
+      reader.onload = () => resolve(reader.result as ArrayBuffer)
+      reader.readAsArrayBuffer(blob!)
+    })
+    const bytes = new Uint8Array(buffer)
+    expect([bytes[0], bytes[R], bytes[size - 1]]).toEqual([0, R % 251, (size - 1) % 251])
+  })
+
+  it('admit hears the size before any body is read; refused, nothing more is asked', async () => {
+    const { asked } = shell(3 * R)
+    let bodies = 0
+    const realFetch = globalThis.fetch as ReturnType<typeof vi.fn>
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (...args: Parameters<typeof fetch>) => {
+        const r = await realFetch(...args)
+        return { ...r, blob: () => (bodies++, r.blob()) }
+      }),
+    )
+    expect(await run(() => false)).toBeNull()
+    expect(asked).toHaveLength(1)
+    expect(bodies).toBe(0)
+  })
+
+  it('a refusal or a missing file of the shell is null, however good its headers look; nothing else is read', async () => {
+    for (const status of [403, 404, 200]) {
+      const { asked } = shell(10, () => ({ status }))
+      expect(await run()).toBeNull()
+      expect(asked).toHaveLength(1)
+    }
+  })
+
+  it('a Content-Range outside the asked part, impossible, or of another size is null, even with a body of its length', async () => {
+    const bad: Answer[] = [
+      { range: null },
+      { range: `bytes 1-${R}/${3 * R}` },
+      { range: `bytes 0-${R}/${3 * R}`, body: R + 1 },
+      { range: 'bytes 0-1023/1', body: 1024 },
+      { range: 'bytes 5-4/10', body: 0 },
+      { range: 'bytes 0-9/99999999999999999999', body: 10 },
+    ]
+    for (const o of bad) {
+      shell(3 * R, i => (i === 0 ? o : {}))
+      const admit = vi.fn(() => true)
+      expect(await run(admit)).toBeNull()
+      // nothing impossible is admitted: the reservation never stands for bytes it does not cover
+      expect(admit).not.toHaveBeenCalled()
+    }
+    // a body shorter than its Content-Range
+    shell(3 * R, i => (i === 0 ? { body: 7 } : {}))
+    expect(await run()).toBeNull()
+    // parts of the wrong length that add up to the right size
+    shell(2 * R, (i, from, to) => (i === 0 ? { body: R - 1 } : { body: R + 1, range: `bytes ${from}-${to}/${2 * R}` }))
+    expect(await run()).toBeNull()
+    // an empty part that would ask for the same bytes again and again
+    let asks = 0
+    shell(3 * R, (i, from) => {
+      if (++asks > 5) throw new Error('asked again and again')
+      return i === 1 ? { range: `bytes ${from}-${from - 1}/${3 * R}`, body: 0 } : {}
+    })
+    expect(await run()).toBeNull()
+    expect(asks).toBe(2)
+    // the size changes between parts
+    shell(3 * R, (i, from, to) => (i === 1 ? { range: `bytes ${from}-${to}/${3 * R + 1}` } : {}))
+    expect(await run()).toBeNull()
+  })
+
+  it('cancelled before the first answer or between parts: null, and nothing asked after it', async () => {
+    const before = new AbortController()
+    before.abort()
+    const one = shell(3 * R)
+    expect(await run(undefined, before.signal)).toBeNull()
+    expect(one.asked).toHaveLength(0)
+    const during = new AbortController()
+    const two = shell(3 * R, i => (i === 0 && during.abort(), {}))
+    expect(await run(undefined, during.signal)).toBeNull()
+    expect(two.asked).toHaveLength(1)
+  })
+
+  it('only the Linux engine gets the loader; the video address stays synchronous everywhere', () => {
+    expect(videoFromBlobOf('Mozilla/5.0 (X11; Ubuntu; Linux aarch64) AppleWebKit/605.1.15 (KHTML, like Gecko)')).toBe(
+      true,
+    )
+    expect(videoFromBlobOf('Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15')).toBe(false)
+    expect(videoFromBlobOf('Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Edg/131.0')).toBe(false)
+    const t = fakeTauri()
+    const linux = createTauriPlatform(t.api, { ...start, videoFromBlob: true })
+    expect(typeof linux.loadVideo).toBe('function')
+    expect(linux.mediaUrl('file:///n/a.mp4')).toBe(t.api.convertFileSrc('/n/a.mp4'))
+    expect(createTauriPlatform(t.api, start).loadVideo).toBeUndefined()
+  })
+
+  it('start sets the loader from the user agent', async () => {
+    const agent = vi.spyOn(navigator, 'userAgent', 'get')
+    agent.mockReturnValue('Mozilla/5.0 (X11; Ubuntu; Linux aarch64) AppleWebKit/605.1.15')
+    await startTauriPlatform(fakeTauri({ home_dir: '/h', cwd: '/c' }).api)
+    expect(typeof getPlatform().loadVideo).toBe('function')
+    agent.mockReturnValue('Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15')
+    await startTauriPlatform(fakeTauri({ home_dir: '/h', cwd: '/c' }).api)
+    expect(getPlatform().loadVideo).toBeUndefined()
+    agent.mockRestore()
   })
 })

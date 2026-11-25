@@ -218,6 +218,8 @@ export const onConvertSource = (
   return {
     result: (
       <Podlite
+        // another document mounts its media anew: a mounted video would keep the address the old resolver revoked
+        key={filePath ?? ''}
         plugins={plugins}
         wrapElement={skipLineNumbers ? wrapFunctionNoLines : wrapFunction}
         tree={asAst}
@@ -817,9 +819,19 @@ const App = () => {
 
   // one resolver per document: the pictures keep their resolver between edits, so they are not read
   // again and do not blink on every key
-  const previewImages = React.useMemo(() => makeImageResolver(readMedia, src => getPlatform().mediaUrl(src)), [
-    filePath,
-  ])
+  // on Linux its videos are read into Blobs (plan D-87, Р3); a control build of the acceptance kit keeps the asset
+  // address instead, as before the fix
+  const previewImages = React.useMemo(
+    () =>
+      makeImageResolver(
+        readMedia,
+        src => getPlatform().mediaUrl(src),
+        import.meta.env.VITE_PODLITE_RED === 'video-asset' ? undefined : getPlatform().loadVideo,
+      ),
+    [filePath],
+  )
+  // the resolver of the document left behind stops its reads and revokes its video addresses
+  useEffect(() => () => previewImages.dispose(), [previewImages])
   // a new converter after every include answer: the editor draws the preview again when its converter changes
   const onConvertSourceComponent = React.useCallback(
     (text: string) => {

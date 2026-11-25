@@ -1,3 +1,5 @@
+import type { VideoLoader } from '../renderer/utils/image-src'
+
 export type DirEntry = { name: string; isDirectory: boolean; isFile: boolean }
 
 export type MessageBoxOptions = {
@@ -64,6 +66,9 @@ export type Platform = {
   readMediaAsDataUrl(path: string): Promise<string | null>
   // the address the preview plays a local video from (file:// with the raw path in, the asset protocol out)
   mediaUrl(fileUrl: string): string
+  // where the engine cannot play the asset protocol (WebKitGTK on Linux, plan D-87 Р3): reads a local video into a Blob
+  // through that address, asking admit with its size first; null when refused or failed
+  loadVideo?: VideoLoader
   // writes a picture into media/ under a name not taken; gives back the name used
   saveMedia(dir: string, name: string, bytes: Uint8Array): Promise<string>
   // the path of a file in media/ (any depth) with this name and these bytes, or null
