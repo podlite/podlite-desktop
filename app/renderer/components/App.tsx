@@ -875,51 +875,61 @@ const App = () => {
     [],
   )
 
+  // a control build of the closed kit (plan D-87): a second title bar drawn by the interface over the window's own
+  const doubleTitle =
+    import.meta.env.VITE_PODLITE_RED === 'double-title' ? (
+      <div role="heading" aria-level={1} style={{ height: 28, padding: '6px 12px', font: '13px sans-serif' }}>
+        {windowTitle(getPaths(), filePath, isTextChanged)}
+      </div>
+    ) : null
   return (
-    <Editor2
-      ref={editorComponentRef}
-      onCreateEditor={spellingOn}
-      language={fileType}
-      onUpdate={(update: ViewUpdate) => {
-        // in the editor's transaction itself, transaction by transaction: a load sets the bytes, anything else that
-        // changes the document is an edit; the refs first, then React
-        let edited = false
-        for (const tr of update.transactions) {
-          const loaded = tr.annotation(Loaded)
-          if (loaded !== undefined) {
-            const load = loaded === loadedRef.current.source ? loadedRef.current : kept(loaded)
-            keptRef.current = load
-            loadedRef.current = load
-            continue
+    <>
+      {doubleTitle}
+      <Editor2
+        ref={editorComponentRef}
+        onCreateEditor={spellingOn}
+        language={fileType}
+        onUpdate={(update: ViewUpdate) => {
+          // in the editor's transaction itself, transaction by transaction: a load sets the bytes, anything else that
+          // changes the document is an edit; the refs first, then React
+          let edited = false
+          for (const tr of update.transactions) {
+            const loaded = tr.annotation(Loaded)
+            if (loaded !== undefined) {
+              const load = loaded === loadedRef.current.source ? loadedRef.current : kept(loaded)
+              keptRef.current = load
+              loadedRef.current = load
+              continue
+            }
+            if (!tr.docChanged) continue
+            const { error, ...next } = applyEdit(
+              keptRef.current,
+              loadedRef.current,
+              tr.startState.doc,
+              tr.changes,
+              tr.newDoc,
+            )
+            if (error) console.error(`Line endings: ${error}; the text is kept with LF line endings`)
+            keptRef.current = next
+            revisionRef.current++
+            edited = true
           }
-          if (!tr.docChanged) continue
-          const { error, ...next } = applyEdit(
-            keptRef.current,
-            loadedRef.current,
-            tr.startState.doc,
-            tr.changes,
-            tr.newDoc,
-          )
-          if (error) console.error(`Line endings: ${error}; the text is kept with LF line endings`)
-          keptRef.current = next
-          revisionRef.current++
-          edited = true
+          if (edited && !isTextChangedRef.current) setDirty(true)
+        }}
+        onOpenLink={(url: string) =>
+          getPlatform().openUrl(editorLinkToOpen(getPaths(), url, filePath, getPlatform().homeDir()))
         }
-        if (edited && !isTextChangedRef.current) setDirty(true)
-      }}
-      onOpenLink={(url: string) =>
-        getPlatform().openUrl(editorLinkToOpen(getPaths(), url, filePath, getPlatform().homeDir()))
-      }
-      makePreviewComponent={onConvertSourceComponent}
-      value={text}
-      enablePreview={isPreviewMode || isHalfPreviewMode}
-      previewWidth={isPreviewMode || isHalfPreviewMode ? (isHalfPreviewMode ? '50%' : '100%') : '0%'}
-      readOnly={false}
-      isFullscreen={true}
-      initialEditorState={initialEditorState}
-      onEditorStateChange={setEditorState}
-      onSaveAsset={saveAsset}
-    />
+        makePreviewComponent={onConvertSourceComponent}
+        value={text}
+        enablePreview={isPreviewMode || isHalfPreviewMode}
+        previewWidth={isPreviewMode || isHalfPreviewMode ? (isHalfPreviewMode ? '50%' : '100%') : '0%'}
+        readOnly={false}
+        isFullscreen={true}
+        initialEditorState={initialEditorState}
+        onEditorStateChange={setEditorState}
+        onSaveAsset={saveAsset}
+      />
+    </>
   )
 }
 export default App
