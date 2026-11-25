@@ -1,4 +1,5 @@
 import type { DirEntry, Opened, Platform, SaveResult, ShellListener } from './types'
+import type { VideoLoader } from '../renderer/utils/image-src'
 import { setPlatform } from '../renderer/platform'
 
 // What the adapter needs from Tauri, passed in so a test can hand in its own. The real one is @tauri-apps/api.
@@ -10,7 +11,50 @@ export type TauriApi = {
 }
 
 // what the shell tells once at start, so the platform can answer the interface synchronously
-export type TauriStart = { homeDir: string; cwd: string; pathKind: 'posix' | 'win32' }
+export type TauriStart = { homeDir: string; cwd: string; pathKind: 'posix' | 'win32'; videoFromBlob?: boolean }
+
+// the shell answers a range with at most 1 024 000 bytes (tauri asset.rs, MAX_LEN) and reads only that part of the file
+const RANGE = 1024000
+
+// A local video read through its asset address by bounded range requests, one at a time, into a Blob:
+// the shell never holds the whole file (a full GET reads it into memory and copies it once more). Every answer must be
+// 206 with a Content-Range inside what was asked and the size of the first, and a body of that length; the size goes
+// to admit before any body is read. A file replaced by another of the same size while it is read is not seen.
+export const loadVideoByRanges = (api: Pick<TauriApi, 'convertFileSrc'>): VideoLoader => async (
+  fileUrl,
+  { signal, admit },
+) => {
+  const address = api.convertFileSrc(fileUrl.slice('file://'.length))
+  const parts: Blob[] = []
+  let at = 0
+  let total = -1
+  let type = ''
+  try {
+    while (total < 0 || at < total) {
+      const wanted = at + RANGE - 1
+      const answer = await fetch(address, { headers: { Range: `bytes=${at}-${wanted}` }, signal })
+      if (signal.aborted || answer.status !== 206) return null
+      const range = /^bytes (\d+)-(\d+)\/(\d+)$/.exec(answer.headers.get('content-range') ?? '')
+      if (!range) return null
+      const [start, end, size] = range.slice(1).map(Number)
+      const inside = Number.isSafeInteger(size) && size > 0 && start <= end && end < size
+      if (!inside || start !== at || end > wanted || (total >= 0 && size !== total)) return null
+      if (total < 0) {
+        if (!admit(size)) return null
+        total = size
+        type = answer.headers.get('content-type') ?? ''
+      }
+      const body = await answer.blob()
+      if (signal.aborted || body.size !== end - start + 1) return null
+      parts.push(body)
+      at = end + 1
+    }
+  } catch {
+    return null
+  }
+  const blob = new Blob(parts, { type })
+  return blob.size === total ? blob : null
+}
 
 // The shell reads files and folders and watches them for the preview; writing, dialogs and export come later.
 // Until then a call the shell cannot do gives a clear refusal and never an unhandled one: a promise is rejected
@@ -180,6 +224,7 @@ export const createTauriPlatform = (api: TauriApi, start: TauriStart): Platform 
     // a name stays what it is), then the asset protocol; any other address is left as it is
     mediaUrl: fileUrl =>
       fileUrl.startsWith('file://') ? api.convertFileSrc(fileUrl.slice('file://'.length)) : fileUrl,
+    ...(start.videoFromBlob ? { loadVideo: loadVideoByRanges(api) } : {}),
     saveMedia: (dir, name, bytes) => api.invoke<string>('save_media', { dir, name, bytes: Array.from(bytes) }),
     findInMedia: (dir, name, bytes) =>
       api.invoke<string | null>('find_in_media', { dir, name, bytes: Array.from(bytes) }),
@@ -203,6 +248,9 @@ export const createTauriPlatform = (api: TauriApi, start: TauriStart): Platform 
 
 // the system the window runs on, from the user agent: the shell has not said it yet when the page starts
 const pathKindOf = (userAgent: string): 'posix' | 'win32' => (/Windows/.test(userAgent) ? 'win32' : 'posix')
+// WebKitGTK, the engine of the shell on Linux (agent «X11; Ubuntu; Linux aarch64»), plays no video from
+// the asset protocol: the preview reads its videos into Blobs there
+export const videoFromBlobOf = (userAgent: string): boolean => /Linux/.test(userAgent)
 
 // asks the shell what the platform answers synchronously, then sets the platform; the interface mounts after
 export const startTauriPlatform = async (api?: TauriApi): Promise<void> => {
@@ -218,5 +266,12 @@ export const startTauriPlatform = async (api?: TauriApi): Promise<void> => {
       return { invoke, convertFileSrc, listen: (event, handler) => window.listen(event, handler) } as TauriApi
     })())
   const [homeDir, cwd] = await Promise.all([tauri.invoke<string>('home_dir'), tauri.invoke<string>('cwd')])
-  setPlatform(createTauriPlatform(tauri, { homeDir, cwd, pathKind: pathKindOf(navigator.userAgent) }))
+  setPlatform(
+    createTauriPlatform(tauri, {
+      homeDir,
+      cwd,
+      pathKind: pathKindOf(navigator.userAgent),
+      videoFromBlob: videoFromBlobOf(navigator.userAgent),
+    }),
+  )
 }
