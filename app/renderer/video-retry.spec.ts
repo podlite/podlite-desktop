@@ -88,6 +88,24 @@ describe('a video played from memory that fails while it loads', () => {
     ])
   })
 
+  it('a source changed in place works the mark out again: taken away for a playable address, put on for a refused one', async () => {
+    made.push(startVideoRetry())
+    videoRefusals.set('asset://localhost/big.mp4', 'file')
+    const v = document.createElement('video')
+    const source = v.appendChild(document.createElement('source'))
+    source.src = 'asset://localhost/big.mp4'
+    document.body.appendChild(v)
+    const tick = () => new Promise(r => setTimeout(r, 0))
+    await tick()
+    expect(v.dataset.videoRefused).toBe('file')
+    source.src = 'blob:tauri://localhost/9'
+    await tick()
+    expect(v.dataset.videoRefused).toBeUndefined()
+    source.src = 'asset://localhost/big.mp4'
+    await tick()
+    expect(v.dataset.videoRefused).toBe('file')
+  })
+
   it('stopped, it reloads nothing', () => {
     const stop = startVideoRetry()
     stop()
