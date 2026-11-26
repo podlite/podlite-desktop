@@ -1,11 +1,12 @@
 import { startVideoRetry, VIDEO_RELOADS } from './video-retry'
-import { videoOrigins } from './utils/image-src'
+import { videoOrigins, videoRefusals } from './utils/image-src'
 
 describe('a video played from memory that fails while it loads', () => {
   const made: (() => void)[] = []
   afterEach(() => {
     made.splice(0).forEach(stop => stop())
     videoOrigins.clear()
+    videoRefusals.clear()
     document.body.innerHTML = ''
   })
   // a video with one source, as the preview draws it; load is the engine's, so the test counts it
@@ -65,6 +66,26 @@ describe('a video played from memory that fails while it loads', () => {
     document.body.appendChild(box)
     await new Promise(r => setTimeout(r, 0))
     expect([alone.preload, inside.preload]).toEqual(['metadata', 'metadata'])
+  })
+
+  it('a video the preview did not read is marked with why; another is not', async () => {
+    made.push(startVideoRetry())
+    videoRefusals.set('asset://localhost/big.mp4', 'file')
+    videoRefusals.set('asset://localhost/b.mp4', 'document')
+    const add = (src: string) => {
+      const v = document.createElement('video')
+      v.appendChild(document.createElement('source')).src = src
+      return document.body.appendChild(v)
+    }
+    const big = add('asset://localhost/big.mp4')
+    const b = add('asset://localhost/b.mp4')
+    const fine = add('blob:tauri://localhost/1')
+    await new Promise(r => setTimeout(r, 0))
+    expect([big.dataset.videoRefused, b.dataset.videoRefused, fine.dataset.videoRefused]).toEqual([
+      'file',
+      'document',
+      undefined,
+    ])
   })
 
   it('stopped, it reloads nothing', () => {

@@ -26,6 +26,9 @@ export const VIDEO_DOCUMENT_BUDGET = 100 * 1024 * 1024
 // each blob: address the preview plays a local video from, with the file address it was read from; the probe build of
 // the acceptance kit names a video and asks its range by it (media-probe.ts)
 export const videoOrigins = new Map<string, string>()
+// each address of a local video the preview did not read, with why: over the file limit or over the document's
+// budget; the preview says so in place of the player (video-retry.ts marks the element, App.css shows the words)
+export const videoRefusals = new Map<string, 'file' | 'document'>()
 
 // video, when given, turns a local video's address into one the page can play (the preview: the asset protocol);
 // without it a video keeps its address (the export). loadVideo, when given as well, reads the video into a
@@ -42,10 +45,16 @@ export const makeImageResolver = (
   // videos read into Blobs: one read per file, one at a time, within the budget of the document
   const videos = new Map<string, PromiseLike<string>>()
   const owned = new Map<string, number>()
+  const refused = new Set<string>()
   const running = new Set<AbortController>()
   let queue: Promise<unknown> = Promise.resolve()
   let used = 0
   let disposed = false
+
+  const refuse = (address: string, why: 'file' | 'document') => {
+    videoRefusals.set(address, why)
+    refused.add(address)
+  }
 
   const readVideo = async (src: string, address: string): Promise<string> => {
     if (disposed) return address
@@ -56,10 +65,12 @@ export const makeImageResolver = (
       if (disposed) return false
       if (total > limits.file) {
         console.warn(`video ${src}: file limit (${total} bytes, at most ${limits.file})`)
+        refuse(address, 'file')
         return false
       }
       if (used + total > limits.document) {
         console.warn(`video ${src}: document budget (${total} bytes, ${limits.document - used} left)`)
+        refuse(address, 'document')
         return false
       }
       used += total
@@ -136,6 +147,7 @@ export const makeImageResolver = (
       URL.revokeObjectURL(url)
       videoOrigins.delete(url)
     }
+    for (const address of refused) videoRefusals.delete(address)
     owned.clear()
     used = 0
   }
