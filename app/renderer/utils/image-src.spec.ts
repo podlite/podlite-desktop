@@ -180,6 +180,7 @@ describe('makeImageResolver with a video loader', () => {
     expect(await a).toBe(asset('file:///d/a.mp4'))
     expect(warn.mock.calls[0][0]).toMatch(/file limit/)
     expect(made).toHaveLength(0)
+    images.dispose()
     warn.mockRestore()
   })
 
@@ -211,6 +212,7 @@ describe('makeImageResolver with a video loader', () => {
     // the same file asked again is the same read, counted once
     expect(await images.imageSrc('file:///d/a.mp4')).toBe('blob:tauri://localhost/1')
     expect(load).toHaveBeenCalledTimes(5)
+    images.dispose()
     warn.mockRestore()
   })
 
@@ -252,6 +254,27 @@ describe('makeImageResolver with a video loader', () => {
     expect(videoRefusals.has(asset('file:///d/a.mp4'))).toBe(false)
     images.dispose()
     expect(videoRefusals.size).toBe(0)
+    warn.mockRestore()
+  })
+
+  it('a refusal of one file by two resolvers stays until the last of them is disposed', async () => {
+    videoRefusals.clear()
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const one = handLoader()
+    const two = handLoader()
+    const first = makeImageResolver(vi.fn(), asset, one.load, { file: 100, document: 100 })
+    const second = makeImageResolver(vi.fn(), asset, two.load, { file: 100, document: 100 })
+    const a = Promise.resolve(first.imageSrc('file:///d/big.mp4'))
+    const b = Promise.resolve(second.imageSrc('file:///d/big.mp4'))
+    await flush()
+    one.reads[0].finish(101)
+    two.reads[0].finish(101)
+    await a
+    await b
+    first.dispose()
+    expect(videoRefusals.get(asset('file:///d/big.mp4'))).toBe('file')
+    second.dispose()
+    expect(videoRefusals.has(asset('file:///d/big.mp4'))).toBe(false)
     warn.mockRestore()
   })
 

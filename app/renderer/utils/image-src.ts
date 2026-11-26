@@ -29,6 +29,8 @@ export const videoOrigins = new Map<string, string>()
 // each address of a local video the preview did not read, with why: over the file limit or over the document's
 // budget; the preview says so in place of the player (video-retry.ts marks the element, App.css shows the words)
 export const videoRefusals = new Map<string, 'file' | 'document'>()
+// how many live resolvers refused each address: the entry goes with the last of them
+const refusalOwners = new Map<string, number>()
 
 // video, when given, turns a local video's address into one the page can play (the preview: the asset protocol);
 // without it a video keeps its address (the export). loadVideo, when given as well, reads the video into a
@@ -53,7 +55,9 @@ export const makeImageResolver = (
 
   const refuse = (address: string, why: 'file' | 'document') => {
     videoRefusals.set(address, why)
+    if (refused.has(address)) return
     refused.add(address)
+    refusalOwners.set(address, (refusalOwners.get(address) ?? 0) + 1)
   }
 
   const readVideo = async (src: string, address: string): Promise<string> => {
@@ -147,7 +151,15 @@ export const makeImageResolver = (
       URL.revokeObjectURL(url)
       videoOrigins.delete(url)
     }
-    for (const address of refused) videoRefusals.delete(address)
+    for (const address of refused) {
+      const owners = (refusalOwners.get(address) ?? 1) - 1
+      if (owners > 0) refusalOwners.set(address, owners)
+      else {
+        refusalOwners.delete(address)
+        videoRefusals.delete(address)
+      }
+    }
+    refused.clear()
     owned.clear()
     used = 0
   }
