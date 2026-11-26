@@ -278,6 +278,28 @@ describe('makeImageResolver with a video loader', () => {
     warn.mockRestore()
   })
 
+  it('a resolver disposed twice gives up its refusal once: the other keeps the entry', async () => {
+    videoRefusals.clear()
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const one = handLoader()
+    const two = handLoader()
+    const first = makeImageResolver(vi.fn(), asset, one.load, { file: 100, document: 100 })
+    const second = makeImageResolver(vi.fn(), asset, two.load, { file: 100, document: 100 })
+    const a = Promise.resolve(first.imageSrc('file:///d/big.mp4'))
+    const b = Promise.resolve(second.imageSrc('file:///d/big.mp4'))
+    await flush()
+    one.reads[0].finish(101)
+    two.reads[0].finish(101)
+    await a
+    await b
+    first.dispose()
+    first.dispose()
+    expect(videoRefusals.get(asset('file:///d/big.mp4'))).toBe('file')
+    second.dispose()
+    expect(videoRefusals.has(asset('file:///d/big.mp4'))).toBe(false)
+    warn.mockRestore()
+  })
+
   it('without a loader, or for a remote video, nothing changes: the address at once', () => {
     const { load } = handLoader()
     expect(makeImageResolver(vi.fn(), asset).imageSrc('file:///d/a.mp4')).toBe(asset('file:///d/a.mp4'))
