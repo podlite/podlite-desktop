@@ -1,6 +1,8 @@
-// WebKitGTK 2.52's media player sometimes reads wrong bytes from a blob: address while it loads (measured: 4
-// failures in 20 on the 30 MB clip; loaded again, the same element played 20 in 20 and jumped as asked).
-// A local video played from memory that fails is loaded again, twice at most for one element and address; a third
+// WebKitGTK 2.52's media player reads a blob: source bigger than 2 MB wrongly at times when it preloads it whole
+// (WebKit bug 328164, the 2 MB ring buffer of blob: sources with preload=auto; measured on a 30 MB clip: 4
+// failures in 20, and several videos at once fail more; with preload=metadata 20 in 20 played and jumped as asked).
+//). Every video of the preview gets preload=metadata as it is added, before it starts loading. A video
+// played from memory that fails all the same is loaded again, twice at most for one element and address; a third
 // failure is said in the console. A failing source fires its error on the source element, a failing decode on the video.
 
 import { videoOrigins } from './utils/image-src'
@@ -27,5 +29,18 @@ export const startVideoRetry = (root: Document = document) => {
   }
   // errors do not bubble: the document hears them as they go down
   root.addEventListener('error', onError, true)
-  return () => root.removeEventListener('error', onError, true)
+  // a mutation is heard before the element's own load starts (that waits for a task of its own)
+  const added = new MutationObserver(records => {
+    for (const record of records)
+      for (const node of Array.from(record.addedNodes)) {
+        if (!(node instanceof Element)) continue
+        const videos = node instanceof HTMLVideoElement ? [node] : Array.from(node.querySelectorAll('video'))
+        for (const video of videos) video.preload = 'metadata'
+      }
+  })
+  added.observe(root.documentElement, { childList: true, subtree: true })
+  return () => {
+    root.removeEventListener('error', onError, true)
+    added.disconnect()
+  }
 }
