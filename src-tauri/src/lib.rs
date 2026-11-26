@@ -130,7 +130,8 @@ pub(crate) fn build_window(app: &AppHandle, label: &str) -> tauri::Result<Webvie
         WebviewWindowBuilder::new(app, label, WebviewUrl::default()).title("podlite").inner_size(1100.0, 800.0);
     // the page takes drops itself (plan D-83): the native handler would swallow a drag of text inside the editor
     // (measured in the macOS VM, debug-drop.sh), and the editor's own drop handling stores pictures in media/
-    let builder = builder.disable_drag_drop_handler();
+    // a probe build of the closed kit keeps the native handler, to measure it on Linux (plan D-87, R4)
+    let builder = if cfg!(feature = "probe-linux-drop") { builder } else { builder.disable_drag_drop_handler() };
     let handle = app.clone();
     let builder = if cfg!(feature = "red-nav") {
         builder
