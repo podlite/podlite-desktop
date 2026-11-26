@@ -853,6 +853,10 @@ fn build(
             }
             WindowEvent::CloseRequested { api, .. } => shell.close_requested(&events, &of, api),
             WindowEvent::Destroyed => shell.destroyed(&events, &of),
+            // the probe build of the closed kit says what the native drop handler hears
+            WindowEvent::DragDrop(drop) if cfg!(feature = "probe-linux-drop") => {
+                eprintln!("podlite probe drop: {drop:?}")
+            }
             _ => {}
         }
     });

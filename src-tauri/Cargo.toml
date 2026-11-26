@@ -95,6 +95,8 @@ store = []
 red-extra-window = []
 # control build for dropped pictures: a dropped picture already in media/ is not found, so it is copied
 red-media-copy = []
+# probe build for: the native drop handler kept and its events written to the log (Linux drops)
+probe-linux-drop = []
 # the print window of the PDF export: the release shows it off screen without focus (picked by measurement);
 # these builds repeat that measurement with a hidden window or a visible one as in the probe
 print-hidden = []
