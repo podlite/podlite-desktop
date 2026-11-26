@@ -57,6 +57,16 @@ describe('a video played from memory that fails while it loads', () => {
     expect(other.v.load).not.toHaveBeenCalled()
   })
 
+  it('every video added to the page, alone or inside what is added, preloads its metadata only', async () => {
+    made.push(startVideoRetry())
+    const alone = document.body.appendChild(document.createElement('video'))
+    const box = document.createElement('div')
+    const inside = box.appendChild(document.createElement('video'))
+    document.body.appendChild(box)
+    await new Promise(r => setTimeout(r, 0))
+    expect([alone.preload, inside.preload]).toEqual(['metadata', 'metadata'])
+  })
+
   it('stopped, it reloads nothing', () => {
     const stop = startVideoRetry()
     stop()

@@ -567,7 +567,7 @@ const App = () => {
     }
   }, [])
 
-  // where videos play from memory (Linux), one that fails while it loads is loaded again (plan D-87, Р3)
+  // where videos play from memory (Linux), they preload metadata only, and one that fails is loaded again (plan D-87, Р3)
   useEffect(() => (getPlatform().loadVideo ? startVideoRetry() : undefined), [])
 
   // the probe build of the acceptance kit writes what the preview's media do into the page (plan D-83)
