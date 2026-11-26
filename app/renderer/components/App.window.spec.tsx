@@ -376,6 +376,35 @@ describe('the window document: saving and taking files', () => {
     }
   })
 
+  it('a video read of the document left behind is stopped: another document comes, and the window goes', async () => {
+    // a Linux shell: videos are read into memory; the first read of each document's own video stays open until it is
+    // stopped, any other read answers at once (the new document's first drawing may still show the old text)
+    const reads: { src: string; signal: AbortSignal }[] = []
+    const open = new Set(['file:///n/v.mp4', 'file:///n/w.mp4'])
+    const loadVideo = vi.fn((src: string, { signal }: { signal: AbortSignal; admit: (total: number) => boolean }) => {
+      reads.push({ src, signal })
+      if (!open.delete(src)) return Promise.resolve(null)
+      return new Promise<Blob | null>(resolve => signal.addEventListener('abort', () => resolve(null)))
+    })
+    const w = await mountWindow({ loadVideo, mediaUrl: (u: string) => u })
+    try {
+      await w.send('file', { content: '=picture v.mp4\n', filePath: '/n/a.podlite', fileType: 'podlite' })
+      await w.send('view-preview-toggle', {})
+      await settle()
+      expect(reads.map(r => r.src)).toEqual(['file:///n/v.mp4'])
+      await w.send('file', { content: '=picture w.mp4\n', filePath: '/n/b.podlite', fileType: 'podlite' })
+      await settle()
+      expect(reads[0].signal.aborted).toBe(true)
+      const wRead = reads.find(r => r.src === 'file:///n/w.mp4')!
+      expect(wRead.signal.aborted).toBe(false)
+      // React 17 runs the cleanup of passive effects after the unmount, in act
+      await act(async () => w.unmount())
+      expect(wRead.signal.aborted).toBe(true)
+    } finally {
+      if (document.querySelector('.cm-editor')) w.unmount()
+    }
+  })
+
   it('the snapshot sent when a document is taken is of that document, not of the one before', async () => {
     const sessionState = vi.fn()
     const w = await mountWindow({ sessionState })
