@@ -1,4 +1,4 @@
-import { makeImageResolver, videoOrigins } from './image-src'
+import { makeImageResolver, videoOrigins, videoRefusals } from './image-src'
 
 describe('makeImageResolver', () => {
   it('a local picture is read once into a data URL, however often it is asked for', async () => {
@@ -227,6 +227,32 @@ describe('makeImageResolver with a video loader', () => {
     images.dispose()
     expect(revoked).toEqual(['blob:tauri://localhost/1'])
     expect(videoOrigins.has('blob:tauri://localhost/1')).toBe(false)
+  })
+
+  it('a refused video is remembered with why, under its asset address, until dispose', async () => {
+    // the map is the module's: what other tests left in it goes first
+    videoRefusals.clear()
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const { load, reads } = handLoader()
+    const images = makeImageResolver(vi.fn(), asset, load, { file: 100, document: 150 })
+    const big = Promise.resolve(images.imageSrc('file:///d/big.mp4'))
+    await flush()
+    reads[0].finish(101)
+    expect(await big).toBe(asset('file:///d/big.mp4'))
+    const a = Promise.resolve(images.imageSrc('file:///d/a.mp4'))
+    await flush()
+    reads[1].finish(100)
+    await a
+    const b = Promise.resolve(images.imageSrc('file:///d/b.mp4'))
+    await flush()
+    reads[2].finish(60)
+    expect(await b).toBe(asset('file:///d/b.mp4'))
+    expect(videoRefusals.get(asset('file:///d/big.mp4'))).toBe('file')
+    expect(videoRefusals.get(asset('file:///d/b.mp4'))).toBe('document')
+    expect(videoRefusals.has(asset('file:///d/a.mp4'))).toBe(false)
+    images.dispose()
+    expect(videoRefusals.size).toBe(0)
+    warn.mockRestore()
   })
 
   it('without a loader, or for a remote video, nothing changes: the address at once', () => {

@@ -4,8 +4,9 @@
 // plan D-87 Р3). Every video of the preview gets preload=metadata as it is added, before it starts loading. A video
 // played from memory that fails all the same is loaded again, twice at most for one element and address; a third
 // failure is said in the console. A failing source fires its error on the source element, a failing decode on the video.
+// A video the preview did not read (over the limits) is marked with why, and App.css says it in place of the player.
 
-import { videoOrigins } from './utils/image-src'
+import { videoOrigins, videoRefusals } from './utils/image-src'
 
 export const VIDEO_RELOADS = 2
 
@@ -35,7 +36,11 @@ export const startVideoRetry = (root: Document = document) => {
       for (const node of Array.from(record.addedNodes)) {
         if (!(node instanceof Element)) continue
         const videos = node instanceof HTMLVideoElement ? [node] : Array.from(node.querySelectorAll('video'))
-        for (const video of videos) video.preload = 'metadata'
+        for (const video of videos) {
+          video.preload = 'metadata'
+          const why = videoRefusals.get(video.querySelector('source')?.src || video.src)
+          if (why) video.dataset.videoRefused = why
+        }
       }
   })
   added.observe(root.documentElement, { childList: true, subtree: true })
