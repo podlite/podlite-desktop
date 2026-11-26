@@ -12,14 +12,14 @@ export interface ImageResolver {
   dispose: () => void
 }
 
-// Reads a local video into a Blob (Linux: WebKitGTK's media player refuses the asset protocol, plan D-87 Р3). It asks
+// Reads a local video into a Blob (Linux: WebKitGTK's media player refuses the asset protocol, plan D-87 R3). It asks
 // admit with the file's size before it reads the bytes; admit refusing, or any failure, gives null.
 export type VideoLoader = (
   fileUrl: string,
   options: { signal: AbortSignal; admit: (total: number) => boolean },
 ) => Promise<Blob | null>
 
-// a policy measured on the Linux guest (plan D-87, Р3 «Предел»): above it a video is not read
+// a policy measured on the Linux guest (plan D-87, R3 "limit"): above it a video is not read
 export const VIDEO_FILE_LIMIT = 100 * 1024 * 1024
 export const VIDEO_DOCUMENT_BUDGET = 100 * 1024 * 1024
 

@@ -567,7 +567,7 @@ const App = () => {
     }
   }, [])
 
-  // where videos play from memory (Linux), they preload metadata only, and one that fails is loaded again (plan D-87, Р3)
+  // where videos play from memory (Linux), they preload metadata only, and one that fails is loaded again (plan D-87, R3)
   useEffect(() => (getPlatform().loadVideo ? startVideoRetry() : undefined), [])
 
   // the probe build of the acceptance kit writes what the preview's media do into the page (plan D-83)
@@ -823,7 +823,7 @@ const App = () => {
 
   // one resolver per document: the pictures keep their resolver between edits, so they are not read
   // again and do not blink on every key
-  // on Linux its videos are read into Blobs (plan D-87, Р3); a control build of the acceptance kit keeps the asset
+  // on Linux its videos are read into Blobs (plan D-87, R3); a control build of the acceptance kit keeps the asset
   // address instead, as before the fix
   const previewImages = React.useMemo(
     () =>

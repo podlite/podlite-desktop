@@ -449,7 +449,7 @@ describe('the Tauri platform layer', () => {
   })
 })
 
-// A local video read by bounded range requests into a Blob (plan D-87, Р3): a shell of our own answers the ranges
+// A local video read by bounded range requests into a Blob (plan D-87, R3): a shell of our own answers the ranges
 describe('a video read by ranges', () => {
   const R = 1024000
   afterEach(() => vi.unstubAllGlobals())

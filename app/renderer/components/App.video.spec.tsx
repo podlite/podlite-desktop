@@ -1,4 +1,4 @@
-// The preview's local videos read into Blobs (Linux, plan D-87 Р3) across a change of document: the video of the new
+// The preview's local videos read into Blobs (Linux, plan D-87 R3) across a change of document: the video of the new
 // document is mounted anew (its own element, never the old one with an address the old resolver revoked), and a read
 // of the old document that ends late publishes nothing into the new one.
 import * as React from 'react'

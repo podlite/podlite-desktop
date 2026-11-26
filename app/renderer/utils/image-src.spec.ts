@@ -70,7 +70,7 @@ describe('makeImageResolver with no main process', () => {
   })
 })
 
-// Videos read into Blobs (Linux, plan D-87 Р3): a loader of our own stands in for the shell's range reads
+// Videos read into Blobs (Linux, plan D-87 R3): a loader of our own stands in for the shell's range reads
 describe('makeImageResolver with a video loader', () => {
   const asset = (src: string) => `asset://localhost/${encodeURIComponent(src.slice(7))}`
   let made: Blob[]

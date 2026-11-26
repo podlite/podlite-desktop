@@ -16,7 +16,7 @@ export type TauriStart = { homeDir: string; cwd: string; pathKind: 'posix' | 'wi
 // the shell answers a range with at most 1 024 000 bytes (tauri asset.rs, MAX_LEN) and reads only that part of the file
 const RANGE = 1024000
 
-// A local video read through its asset address by bounded range requests, one at a time, into a Blob (plan D-87, Р3):
+// A local video read through its asset address by bounded range requests, one at a time, into a Blob (plan D-87, R3):
 // the shell never holds the whole file (a full GET reads it into memory and copies it once more). Every answer must be
 // 206 with a Content-Range inside what was asked and the size of the first, and a body of that length; the size goes
 // to admit before any body is read. A file replaced by another of the same size while it is read is not seen.
@@ -249,7 +249,7 @@ export const createTauriPlatform = (api: TauriApi, start: TauriStart): Platform 
 // the system the window runs on, from the user agent: the shell has not said it yet when the page starts
 const pathKindOf = (userAgent: string): 'posix' | 'win32' => (/Windows/.test(userAgent) ? 'win32' : 'posix')
 // WebKitGTK, the engine of the shell on Linux (agent «X11; Ubuntu; Linux aarch64», measured 26.11), plays no video from
-// the asset protocol: the preview reads its videos into Blobs there (plan D-87, Р3)
+// the asset protocol: the preview reads its videos into Blobs there (plan D-87, R3)
 export const videoFromBlobOf = (userAgent: string): boolean => /Linux/.test(userAgent)
 
 // asks the shell what the platform answers synchronously, then sets the platform; the interface mounts after

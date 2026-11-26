@@ -1,7 +1,7 @@
 // WebKitGTK 2.52's media player reads a blob: source bigger than 2 MB wrongly at times when it preloads it whole
 // (WebKit bug 328164, the 2 MB ring buffer of blob: sources with preload=auto; measured 26.11 on the 30 MB clip: 4
 // failures in 20, and several videos at once fail more; with preload=metadata 20 in 20 played and jumped as asked,
-// plan D-87 Р3). Every video of the preview gets preload=metadata as it is added, before it starts loading. A video
+// plan D-87 R3). Every video of the preview gets preload=metadata as it is added, before it starts loading. A video
 // played from memory that fails all the same is loaded again, twice at most for one element and address; a third
 // failure is said in the console. A failing source fires its error on the source element, a failing decode on the video.
 // A video the preview did not read (over the limits) is marked with why, and App.css says it in place of the player.
