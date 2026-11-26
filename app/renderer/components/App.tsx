@@ -567,7 +567,7 @@ const App = () => {
     }
   }, [])
 
-  // where videos play from memory  (Linux), they preload metadata only, and one that fails is loaded again
+  // where videos play from memory (Linux), they preload metadata only, and one that fails is loaded again
   useEffect(() => (getPlatform().loadVideo ? startVideoRetry() : undefined), [])
 
   // the probe build of the acceptance kit writes what the preview's media do into the page

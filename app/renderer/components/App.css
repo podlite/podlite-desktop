@@ -166,7 +166,7 @@ a {
     font-size: 110%;
 }
 /* A local video the Linux preview does not read (over 100 MB, alone or with the others of the document):
-   the words in place of a player that would not start  (video-retry.ts marks the element) */
+   the words in place of a player that would not start (video-retry.ts marks the element) */
 .image_block video[data-video-refused] {
   display: none;
 }
