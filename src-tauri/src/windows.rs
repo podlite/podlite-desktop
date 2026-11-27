@@ -3,6 +3,7 @@
 // for the next start. Events go to one window by its label, and commands know their window from Tauri, not from
 // what the page says.
 use crate::exit::{Barrier, Closes, OnClose, OnCloseAnswer, Outcome, Purpose, Then};
+use crate::menu_spec::{this_os, Os};
 use crate::registry::{Claim, OpenTo, Registry};
 use crate::session::{self, Bounds, Exit, Session, WindowEntry, Writer};
 #[cfg(target_os = "macos")]
@@ -314,7 +315,7 @@ impl Shell {
 
     fn place_changed(&self, window: &WebviewWindow) {
         let maximized = window.is_maximized().unwrap_or(false);
-        let full_screen = window.is_fullscreen().unwrap_or(false);
+        let full_screen = observed_full_screen(window).unwrap_or_else(|| window.is_fullscreen().unwrap_or(false));
         let minimized = window.is_minimized().unwrap_or(false);
         let bounds = if maximized || full_screen || minimized { None } else { logical_bounds(window) };
         log(format!("place of {}: {bounds:?} maximized {maximized} full screen {full_screen}", window.label()));
@@ -652,23 +653,49 @@ impl Shell {
     }
 }
 
-// the outer place of a window in logical units, as Electron's getBounds gives it
+// The place of a window the session keeps, in logical units, as Electron's getBounds gave it: the outer box on macOS and
+// Windows, the client box on Linux (measured 27.11, probes/d87/electron-bounds.sh). On Linux the shell keeps the
+// frame's corner and the client's size: tao 0.37.2 holds the window's corner as its outer size until the first configure
+// event, and a window built at that corner with that client size needs its frame nowhere (plan D-87, S05)
+pub fn kept_bounds(os: Os, outer_position: (f64, f64), inner_size: (f64, f64), outer_size: (f64, f64)) -> Bounds {
+    let (width, height) = if os == Os::Linux { inner_size } else { outer_size };
+    Bounds { x: outer_position.0, y: outer_position.1, width, height }
+}
+
 fn logical_bounds(window: &WebviewWindow) -> Option<Bounds> {
     let scale = window.scale_factor().ok()?;
     let position = window.outer_position().ok()?.to_logical::<f64>(scale);
-    let size = window.outer_size().ok()?.to_logical::<f64>(scale);
-    Some(Bounds { x: position.x, y: position.y, width: size.width, height: size.height })
+    let inner = window.inner_size().ok()?.to_logical::<f64>(scale);
+    let outer = window.outer_size().ok()?.to_logical::<f64>(scale);
+    Some(kept_bounds(this_os(), (position.x, position.y), (inner.width, inner.height), (outer.width, outer.height)))
 }
 
-// whether a place shows on some monitor: a place left on a monitor that is gone puts the window in the middle instead
-fn on_a_monitor(window: &WebviewWindow, b: &Bounds) -> bool {
-    let Ok(monitors) = window.available_monitors() else { return true };
+// whether a place shows on one of the monitors (position and size in logical units): a place left on a monitor that is
+// gone puts the window in the middle instead
+fn on_a_monitor(monitors: &[tauri::Monitor], b: &Bounds) -> bool {
     monitors.iter().any(|m| {
         let scale = m.scale_factor();
         let p = m.position().to_logical::<f64>(scale);
         let s = m.size().to_logical::<f64>(scale);
         b.x < p.x + s.width && b.x + b.width > p.x && b.y < p.y + s.height && b.y + b.height > p.y
     })
+}
+
+// How a window is built for its kept place. On Linux the place goes into the build itself (the client size, and the
+// frame's corner or the middle of the screen); elsewhere the window is built as any other and placed after (place)
+#[derive(Debug, Clone, PartialEq)]
+pub enum BuildPlace {
+    Default,
+    At { x: f64, y: f64, width: f64, height: f64 },
+    Centered { width: f64, height: f64 },
+}
+
+pub fn build_place(os: Os, bounds: Option<&Bounds>, on_monitor: bool) -> BuildPlace {
+    match bounds {
+        Some(b) if os == Os::Linux && on_monitor => BuildPlace::At { x: b.x, y: b.y, width: b.width, height: b.height },
+        Some(b) if os == Os::Linux => BuildPlace::Centered { width: b.width, height: b.height },
+        _ => BuildPlace::Default,
+    }
 }
 
 // The inner size that gives a window the kept outer size: the frame, measured on the window just made in physical
@@ -680,10 +707,11 @@ pub fn inner_for(outer: &Bounds, outer_physical: (u32, u32), inner_physical: (u3
 }
 
 // The window gets its place: the outer size is what was kept, so the frame measured on the window just made is taken
-// off the inner size; then maximized or full screen.
+// off the inner size; then maximized or full screen. On Linux the place came with the build (build_place): the frame
+// of a window just made is not known there (kept_bounds)
 fn place(window: &WebviewWindow, geometry: &Geometry) {
-    if let Some(b) = geometry.bounds {
-        if on_a_monitor(window, &b) {
+    if let (Some(b), false) = (geometry.bounds, this_os() == Os::Linux) {
+        if window.available_monitors().map(|monitors| on_a_monitor(&monitors, &b)).unwrap_or(true) {
             let _ = window.set_position(LogicalPosition::new(b.x, b.y));
             if let (Ok(scale), Ok(outer), Ok(inner)) = (window.scale_factor(), window.outer_size(), window.inner_size())
             {
@@ -699,6 +727,50 @@ fn place(window: &WebviewWindow, geometry: &Geometry) {
     }
     if geometry.full_screen {
         let _ = window.set_fullscreen(true);
+    }
+}
+
+// Full screen as the window manager has it: on Linux tao's getter gives the last request, the GDK window its state
+// (plan D-87, S05); None off Linux, or off the main thread, where GTK cannot be asked
+fn observed_full_screen(window: &WebviewWindow) -> Option<bool> {
+    #[cfg(target_os = "linux")]
+    {
+        use gtk::prelude::{GtkWindowExt, WidgetExt};
+        if !gtk::is_initialized_main_thread() {
+            return None;
+        }
+        let gdk = window.gtk_window().ok()?.window()?;
+        Some(gdk.state().contains(gtk::gdk::WindowState::FULLSCREEN))
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = window;
+        None
+    }
+}
+
+// On Linux full screen turned on or off brings no Moved or Resized from tao: the GDK window's own state event tells the
+// session (plan D-87, S05)
+fn watch_full_screen(app: &AppHandle, window: &WebviewWindow) {
+    #[cfg(target_os = "linux")]
+    {
+        let (app, label, of) = (app.clone(), window.label().to_string(), window.clone());
+        let _ = window.run_on_main_thread(move || {
+            use gtk::prelude::WidgetExt;
+            let Ok(gtk_window) = of.gtk_window() else { return };
+            gtk_window.connect_window_state_event(move |_, event| {
+                if event.changed_mask().contains(gtk::gdk::WindowState::FULLSCREEN) {
+                    if let Some(window) = app.get_webview_window(&label) {
+                        app.state::<Arc<Shell>>().place_changed(&window);
+                    }
+                }
+                gtk::glib::Propagation::Proceed
+            });
+        });
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (app, window);
     }
 }
 
@@ -825,7 +897,11 @@ fn build(
     refused: Option<(PathBuf, std::io::Error)>,
 ) -> tauri::Result<()> {
     let shell = app.state::<Arc<Shell>>();
-    let window = match crate::build_window(app, label) {
+    let on_monitor = match (geometry.bounds.as_ref(), app.available_monitors()) {
+        (Some(b), Ok(monitors)) => on_a_monitor(&monitors, b),
+        _ => true,
+    };
+    let window = match crate::build_window(app, label, build_place(this_os(), geometry.bounds.as_ref(), on_monitor)) {
         Ok(window) => window,
         Err(e) => {
             // no window was made: nothing of it stays in the registry or the session, and a quit attempt that asks it
@@ -840,6 +916,7 @@ fn build(
         }
     };
     place(&window, &geometry);
+    watch_full_screen(app, &window);
     let events = app.clone();
     let of = label.to_string();
     window.on_window_event(move |event| {
@@ -1122,6 +1199,38 @@ mod tests {
             assert!(!std::thread::spawn(move || INSIDE_A_CALL.with(|c| c.get())).join().unwrap());
         });
         assert!(!inside());
+    }
+
+    #[test]
+    fn linux_keeps_the_frame_corner_and_the_client_size_the_others_the_outer_box() {
+        // tao before the first configure on Linux: the outer size is the window's corner (0, 27), the client 1100 by 800
+        let (corner, client, outer) = ((60.0, 80.0), (810.0, 566.0), (820.0, 600.0));
+        assert_eq!(
+            kept_bounds(Os::Linux, corner, client, outer),
+            Bounds { x: 60.0, y: 80.0, width: 810.0, height: 566.0 }
+        );
+        for os in [Os::Mac, Os::Windows] {
+            assert_eq!(
+                kept_bounds(os, corner, client, outer),
+                Bounds { x: 60.0, y: 80.0, width: 820.0, height: 600.0 }
+            );
+        }
+    }
+
+    #[test]
+    fn on_linux_the_kept_place_goes_into_the_build_elsewhere_after_it() {
+        let b = Bounds { x: 60.0, y: 80.0, width: 820.0, height: 600.0 };
+        assert_eq!(
+            build_place(Os::Linux, Some(&b), true),
+            BuildPlace::At { x: 60.0, y: 80.0, width: 820.0, height: 600.0 }
+        );
+        // a place on a monitor that is gone: the kept size in the middle
+        assert_eq!(build_place(Os::Linux, Some(&b), false), BuildPlace::Centered { width: 820.0, height: 600.0 });
+        assert_eq!(build_place(Os::Linux, None, true), BuildPlace::Default);
+        for os in [Os::Mac, Os::Windows] {
+            assert_eq!(build_place(os, Some(&b), true), BuildPlace::Default);
+            assert_eq!(build_place(os, Some(&b), false), BuildPlace::Default);
+        }
     }
 
     #[test]
