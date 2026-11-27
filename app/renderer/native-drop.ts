@@ -32,6 +32,8 @@ export type DropDeps = {
   editor: () => DropTarget | null
   read: (path: string) => Promise<string | null>
   document: () => string
+  // the editor's text as it is now (its document object): changed while the files were read — nothing is given
+  version: () => unknown
   name: (path: string) => string
   // hands the files to the editor's content as a drop at the point
   give: (target: DropTarget, files: File[], x: number, y: number) => void
@@ -47,6 +49,7 @@ export const passDrop = async ({ paths, x, y }: Dropped, deps: DropDeps): Promis
   const target = deps.editor()
   if (!target || !inside(deps, target, x, y)) return false
   const document = deps.document()
+  const version = deps.version()
   const files: File[] = []
   for (const path of paths) {
     const dataUrl = await deps.read(path).catch(() => null)
@@ -54,7 +57,13 @@ export const passDrop = async ({ paths, x, y }: Dropped, deps: DropDeps): Promis
     const name = deps.name(path)
     files.push(new File([bytesOf(dataUrl)], name, { type: typeOf(name) }))
   }
-  if (!files.length || deps.editor() !== target || deps.document() !== document || !inside(deps, target, x, y))
+  if (
+    !files.length ||
+    deps.editor() !== target ||
+    deps.document() !== document ||
+    deps.version() !== version ||
+    !inside(deps, target, x, y)
+  )
     return false
   deps.give(target, files, x, y)
   return true

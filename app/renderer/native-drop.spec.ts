@@ -24,6 +24,7 @@ describe('files dropped on the window, passed to the editor', () => {
       editor: () => p.editor,
       read: async path => dataUrl(`bytes of ${path}`),
       document: () => '/d/doc.podlite',
+      version: () => 'v1',
       name: path => path.split('/').pop()!,
       give: (_t, files, x, y) => given.push({ files, x, y }),
       ...over,
@@ -68,7 +69,7 @@ describe('files dropped on the window, passed to the editor', () => {
   })
 
   it('nothing is given when, while the files were read, the document or the editor changed, or the point left the editor', async () => {
-    for (const change of ['document', 'editor', 'point'] as const) {
+    for (const change of ['document', 'editor', 'point', 'version'] as const) {
       const p = page()
       let reading = 0
       const { d, given } = deps(p, {
@@ -84,6 +85,7 @@ describe('files dropped on the window, passed to the editor', () => {
       d.editor = () =>
         reading && change === 'editor' ? { contentDOM: window.document.createElement('div') } : editor0()
       d.at = (x, y) => (reading && change === 'point' ? p.preview : at0(x, y))
+      d.version = () => (reading && change === 'version' ? 'v2' : 'v1')
       expect(await passDrop({ paths: ['/s/a.png'], x: 1, y: 1 }, d)).toBe(false)
       expect(given).toEqual([])
       window.document.body.innerHTML = ''
