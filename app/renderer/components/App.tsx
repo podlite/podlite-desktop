@@ -569,6 +569,11 @@ const App = () => {
     }
   }, [])
 
+  // the editor's document object: a new one after any edit or reload (the bridges of drop and paste compare it)
+  const currentEditorDoc = () => {
+    const editor = document.querySelector('.cm-editor')
+    return editor ? EditorView.findFromDOM(editor as HTMLElement)?.state.doc : undefined
+  }
   // files dropped on the window, passed on by the shell on Linux: the editor under the point takes them
   useEffect(() => {
     const onDropped: ShellListener<Dropped> = (_event, dropped) => {
@@ -580,6 +585,7 @@ const App = () => {
         },
         read: path => getPlatform().readMediaAsDataUrl(path),
         document: () => filePathRef.current,
+        version: () => currentEditorDoc(),
         name: path => getPaths().basename(path),
         give: giveAsDrop,
       })
@@ -601,6 +607,7 @@ const App = () => {
         },
         read,
         document: () => filePathRef.current,
+        version: () => currentEditorDoc(),
         give: giveAsPaste,
       })
     }
