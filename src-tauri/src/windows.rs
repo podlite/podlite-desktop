@@ -853,9 +853,11 @@ fn build(
             }
             WindowEvent::CloseRequested { api, .. } => shell.close_requested(&events, &of, api),
             WindowEvent::Destroyed => shell.destroyed(&events, &of),
-            // the probe build of the closed kit says what the native drop handler hears (plan D-87, R4)
-            WindowEvent::DragDrop(drop) if cfg!(feature = "probe-linux-drop") => {
-                eprintln!("podlite probe drop: {drop:?}")
+            // Linux only (the native handler is off elsewhere): the dropped files go to the window's page (drop.rs)
+            WindowEvent::DragDrop(tauri::DragDropEvent::Drop { paths, position }) => {
+                if let Some(dropped) = crate::drop::dropped(paths, position.x, position.y, shell.has_dialog(&of)) {
+                    let _ = events.emit_to(of.as_str(), "files-dropped", dropped);
+                }
             }
             _ => {}
         }
