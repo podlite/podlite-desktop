@@ -1,6 +1,7 @@
 // The shell: one window with the interface, the commands the interface asks for, a menu with the standard Edit
 // items and the two preview switches, and the folders watched for the preview. Saving, dialogs, more windows and
 // export come later.
+mod clipboard;
 mod doc;
 mod drop;
 mod exit;
@@ -826,6 +827,7 @@ pub fn run() {
             set_title,
             open_url,
             read_media_as_data_url,
+            clipboard::read_clipboard_image,
             read_text,
             exists,
             list_dir,
@@ -888,7 +890,15 @@ mod tests {
         let source = include_str!("lib.rs");
         let list = &source[source.find("generate_handler![").unwrap()..];
         let list = &list[..list.find("])").unwrap()];
-        for command in ["menu_command", "key_commands", "quit_ready", "close_ready", "write_export", "export_pdf"] {
+        for command in [
+            "menu_command",
+            "key_commands",
+            "quit_ready",
+            "close_ready",
+            "write_export",
+            "export_pdf",
+            "read_clipboard_image",
+        ] {
             assert!(list.contains(command), "{command} is not registered");
         }
     }
