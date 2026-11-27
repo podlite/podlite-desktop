@@ -39,6 +39,7 @@ import { listenForShortcuts } from '../menu-keys'
 import { startMediaProbe } from '../media-probe'
 import { startVideoRetry } from '../video-retry'
 import { Dropped, giveAsDrop, passDrop } from '../native-drop'
+import { giveAsPaste, takeEmptyPaste } from '../native-paste'
 import { replaceVideos } from '../utils/pdf-video'
 import { outwardAddresses } from '../utils/outward'
 import { applyEdit, kept, Loaded } from '../utils/line-endings'
@@ -585,6 +586,26 @@ const App = () => {
     }
     getPlatform().on('files-dropped', onDropped)
     return () => getPlatform().off('files-dropped', onDropped)
+  }, [])
+
+  // where a picture pasted from the clipboard comes as an empty paste (Linux), the shell reads it; the
+  // listener goes first (capture), before the editor's own
+  useEffect(() => {
+    const read = getPlatform().readClipboardImage
+    if (!read) return
+    const onPaste = (event: ClipboardEvent) => {
+      takeEmptyPaste(event, {
+        editor: () => {
+          const editor = document.querySelector('.cm-editor')
+          return editor ? EditorView.findFromDOM(editor as HTMLElement) : null
+        },
+        read,
+        document: () => filePathRef.current,
+        give: giveAsPaste,
+      })
+    }
+    window.addEventListener('paste', onPaste, true)
+    return () => window.removeEventListener('paste', onPaste, true)
   }, [])
 
   // where videos play from memory (Linux), they preload metadata only, and one that fails is loaded again

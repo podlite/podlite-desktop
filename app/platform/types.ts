@@ -69,6 +69,9 @@ export type Platform = {
   // where the engine cannot play the asset protocol (WebKitGTK on Linux): reads a local video into a Blob
   // through that address, asking admit with its size first; null when refused or failed
   loadVideo?: VideoLoader
+  // where the engine gives a page an empty paste event for a picture (WebKitGTK): the clipboard's picture
+  // as a PNG data address, or null when it holds none
+  readClipboardImage?: () => Promise<string | null>
   // writes a picture into media/ under a name not taken; gives back the name used
   saveMedia(dir: string, name: string, bytes: Uint8Array): Promise<string>
   // the path of a file in media/ (any depth) with this name and these bytes, or null

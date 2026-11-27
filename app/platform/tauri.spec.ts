@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, afterEach } from 'vitest'
-import { createTauriPlatform, loadVideoByRanges, startTauriPlatform, TauriApi, videoFromBlobOf } from './tauri'
+import { createTauriPlatform, loadVideoByRanges, startTauriPlatform, TauriApi, webKitGtkOf } from './tauri'
 import { getPlatform } from '../renderer/platform'
 
 // a Tauri that answers listen when the test says so
@@ -578,16 +578,33 @@ describe('a video read by ranges', () => {
   })
 
   it('only the Linux engine gets the loader; the video address stays synchronous everywhere', () => {
-    expect(videoFromBlobOf('Mozilla/5.0 (X11; Ubuntu; Linux aarch64) AppleWebKit/605.1.15 (KHTML, like Gecko)')).toBe(
-      true,
-    )
-    expect(videoFromBlobOf('Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15')).toBe(false)
-    expect(videoFromBlobOf('Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Edg/131.0')).toBe(false)
+    expect(webKitGtkOf('Mozilla/5.0 (X11; Ubuntu; Linux aarch64) AppleWebKit/605.1.15 (KHTML, like Gecko)')).toBe(true)
+    expect(webKitGtkOf('Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15')).toBe(false)
+    expect(webKitGtkOf('Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Edg/131.0')).toBe(false)
     const t = fakeTauri()
-    const linux = createTauriPlatform(t.api, { ...start, videoFromBlob: true })
+    const linux = createTauriPlatform(t.api, { ...start, webKitGtk: true })
     expect(typeof linux.loadVideo).toBe('function')
     expect(linux.mediaUrl('file:///n/a.mp4')).toBe(t.api.convertFileSrc('/n/a.mp4'))
     expect(createTauriPlatform(t.api, start).loadVideo).toBeUndefined()
+    // the clipboard's picture, read by the shell, for the same engine only
+    expect(createTauriPlatform(t.api, start).readClipboardImage).toBeUndefined()
+  })
+
+  it('the Linux engine reads a pasted picture through the shell command; a refusal is no picture', async () => {
+    const t = fakeTauri({ read_clipboard_image: 'data:image/png;base64,AA' })
+    const linux = createTauriPlatform(t.api, { ...start, webKitGtk: true })
+    expect(await linux.readClipboardImage!()).toBe('data:image/png;base64,AA')
+    expect(t.api.invoke).toHaveBeenCalledWith('read_clipboard_image')
+    const failing = createTauriPlatform(
+      {
+        ...t.api,
+        invoke: vi.fn(async () => {
+          throw new Error('no')
+        }) as any,
+      },
+      { ...start, webKitGtk: true },
+    )
+    expect(await failing.readClipboardImage!()).toBeNull()
   })
 
   it('start sets the loader from the user agent', async () => {

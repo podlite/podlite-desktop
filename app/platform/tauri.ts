@@ -11,7 +11,7 @@ export type TauriApi = {
 }
 
 // what the shell tells once at start, so the platform can answer the interface synchronously
-export type TauriStart = { homeDir: string; cwd: string; pathKind: 'posix' | 'win32'; videoFromBlob?: boolean }
+export type TauriStart = { homeDir: string; cwd: string; pathKind: 'posix' | 'win32'; webKitGtk?: boolean }
 
 // the shell answers a range with at most 1 024 000 bytes (tauri asset.rs, MAX_LEN) and reads only that part of the file
 const RANGE = 1024000
@@ -224,7 +224,13 @@ export const createTauriPlatform = (api: TauriApi, start: TauriStart): Platform 
     // a name stays what it is), then the asset protocol; any other address is left as it is
     mediaUrl: fileUrl =>
       fileUrl.startsWith('file://') ? api.convertFileSrc(fileUrl.slice('file://'.length)) : fileUrl,
-    ...(start.videoFromBlob ? { loadVideo: loadVideoByRanges(api) } : {}),
+    // WebKitGTK (Linux): videos read into memory, and a picture pasted from the clipboard read by the shell
+    ...(start.webKitGtk
+      ? {
+          loadVideo: loadVideoByRanges(api),
+          readClipboardImage: () => api.invoke<string | null>('read_clipboard_image').catch(() => null),
+        }
+      : {}),
     saveMedia: (dir, name, bytes) => api.invoke<string>('save_media', { dir, name, bytes: Array.from(bytes) }),
     findInMedia: (dir, name, bytes) =>
       api.invoke<string | null>('find_in_media', { dir, name, bytes: Array.from(bytes) }),
@@ -249,8 +255,8 @@ export const createTauriPlatform = (api: TauriApi, start: TauriStart): Platform 
 // the system the window runs on, from the user agent: the shell has not said it yet when the page starts
 const pathKindOf = (userAgent: string): 'posix' | 'win32' => (/Windows/.test(userAgent) ? 'win32' : 'posix')
 // WebKitGTK, the engine of the shell on Linux (agent «X11; Ubuntu; Linux aarch64»), plays no video from
-// the asset protocol: the preview reads its videos into Blobs there
-export const videoFromBlobOf = (userAgent: string): boolean => /Linux/.test(userAgent)
+// the asset protocol and gives a page an empty paste event for a picture
+export const webKitGtkOf = (userAgent: string): boolean => /Linux/.test(userAgent)
 
 // asks the shell what the platform answers synchronously, then sets the platform; the interface mounts after
 export const startTauriPlatform = async (api?: TauriApi): Promise<void> => {
@@ -271,7 +277,7 @@ export const startTauriPlatform = async (api?: TauriApi): Promise<void> => {
       homeDir,
       cwd,
       pathKind: pathKindOf(navigator.userAgent),
-      videoFromBlob: videoFromBlobOf(navigator.userAgent),
+      webKitGtk: webKitGtkOf(navigator.userAgent),
     }),
   )
 }
