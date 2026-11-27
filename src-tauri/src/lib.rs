@@ -2,6 +2,7 @@
 // items and the two preview switches, and the folders watched for the preview. Saving, dialogs, more windows and
 // export come later.
 mod doc;
+mod drop;
 mod exit;
 mod export_pdf;
 mod export_print;
@@ -129,9 +130,9 @@ pub(crate) fn build_window(app: &AppHandle, label: &str) -> tauri::Result<Webvie
     let builder =
         WebviewWindowBuilder::new(app, label, WebviewUrl::default()).title("podlite").inner_size(1100.0, 800.0);
     // the page takes drops itself: the native handler would swallow a drag of text inside the editor
-    // (measured in the macOS VM), and the editor's own drop handling stores pictures in media/
-    // a probe build of the closed kit keeps the native handler, to measure it on Linux
-    let builder = if cfg!(feature = "probe-linux-drop") { builder } else { builder.disable_drag_drop_handler() };
+    // (measured on macOS), and the editor's own drop handling stores pictures in media/; on
+    // Linux the page gets no files from a drop, and the native handler passes them on (drop.rs)
+    let builder = if drop::native_drop_handler() { builder } else { builder.disable_drag_drop_handler() };
     let handle = app.clone();
     let builder = if cfg!(feature = "red-nav") {
         builder

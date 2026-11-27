@@ -38,12 +38,13 @@ import { windowTitle } from '../title'
 import { listenForShortcuts } from '../menu-keys'
 import { startMediaProbe } from '../media-probe'
 import { startVideoRetry } from '../video-retry'
+import { Dropped, giveAsDrop, passDrop } from '../native-drop'
 import { replaceVideos } from '../utils/pdf-video'
 import { outwardAddresses } from '../utils/outward'
 import { applyEdit, kept, Loaded } from '../utils/line-endings'
 import { EditorView, ViewUpdate } from '@codemirror/view'
 import { StateEffect } from '@codemirror/state'
-import { DiskChange } from '../../platform/types'
+import { DiskChange, ShellListener } from '../../platform/types'
 import { ImageResolver, makeImageResolver } from '../utils/image-src'
 import { getPaths, getPlatform } from '../platform'
 import { IncludeStore, makeIncludeStore, pathToOpen, resolveFileLink, saveAsset as saveAssetFile } from '../documents'
@@ -565,6 +566,25 @@ const App = () => {
       getPlatform().off('quit-requested', onQuit)
       getPlatform().off('quit-blocked', onQuitBlocked)
     }
+  }, [])
+
+  // files dropped on the window, passed on by the shell on Linux: the editor under the point takes them
+  useEffect(() => {
+    const onDropped: ShellListener<Dropped> = (_event, dropped) => {
+      void passDrop(dropped, {
+        at: (x, y) => document.elementFromPoint(x, y),
+        editor: () => {
+          const editor = document.querySelector('.cm-editor')
+          return editor ? EditorView.findFromDOM(editor as HTMLElement) : null
+        },
+        read: path => getPlatform().readMediaAsDataUrl(path),
+        document: () => filePathRef.current,
+        name: path => getPaths().basename(path),
+        give: giveAsDrop,
+      })
+    }
+    getPlatform().on('files-dropped', onDropped)
+    return () => getPlatform().off('files-dropped', onDropped)
   }, [])
 
   // where videos play from memory (Linux), they preload metadata only, and one that fails is loaded again
