@@ -126,10 +126,15 @@ fn is_own_page(url: &Url, dev_url: Option<&Url>) -> bool {
 // WebKit does not bring a file: navigation from the app's page here at all (the window just stays, so a file link
 // opens only through the interface), and a link with target=_blank comes to on_navigation before any new-window
 // request; on_new_window is for the systems that ask for a new window first.
-pub(crate) fn build_window(app: &AppHandle, label: &str) -> tauri::Result<WebviewWindow> {
+pub(crate) fn build_window(app: &AppHandle, label: &str, place: windows::BuildPlace) -> tauri::Result<WebviewWindow> {
     let dev_url = if tauri::is_dev() { app.config().build.dev_url.clone() } else { None };
-    let builder =
-        WebviewWindowBuilder::new(app, label, WebviewUrl::default()).title("podlite").inner_size(1100.0, 800.0);
+    let builder = WebviewWindowBuilder::new(app, label, WebviewUrl::default()).title("podlite");
+    // the kept place goes into the build on Linux (windows::build_place)
+    let builder = match place {
+        windows::BuildPlace::Default => builder.inner_size(1100.0, 800.0),
+        windows::BuildPlace::At { x, y, width, height } => builder.inner_size(width, height).position(x, y),
+        windows::BuildPlace::Centered { width, height } => builder.inner_size(width, height).center(),
+    };
     // the page takes drops itself: the native handler would swallow a drag of text inside the editor
     // (measured on macOS), and the editor's own drop handling stores pictures in media/; on
     // Linux the page gets no files from a drop, and the native handler passes them on (drop.rs)
