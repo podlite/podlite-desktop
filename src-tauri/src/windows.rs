@@ -25,12 +25,49 @@ struct Snapshot {
     state: Value,
 }
 
-#[derive(Debug, Clone, Copy, Default)]
-struct Geometry {
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub(crate) struct Geometry {
     // the last normal place: a maximized, full-screen or minimized window does not change it
     bounds: Option<Bounds>,
     maximized: bool,
     full_screen: bool,
+    // the normal place before the last one (record_place); not in the session
+    before: Option<Bounds>,
+}
+
+// What a window's place event leaves in its geometry: a normal place is recorded (the one before it kept), a mode only
+// sets its flag. On Linux the configure event with a mode's size comes before the window's state (measured under
+// Xfce), so the size a window took to maximize or go full screen was recorded as its normal
+// place first: when the mode shows and the recorded place is the window's present one, the place before it comes back
+pub(crate) fn record_place(
+    os: Os,
+    g: Geometry,
+    now: Option<Bounds>,
+    maximized: bool,
+    full_screen: bool,
+    minimized: bool,
+) -> Geometry {
+    let mut out = Geometry { maximized, full_screen, ..g };
+    let near = |a: &Bounds, b: &Bounds| {
+        (a.x - b.x).abs() <= 1.0
+            && (a.y - b.y).abs() <= 1.0
+            && (a.width - b.width).abs() <= 1.0
+            && (a.height - b.height).abs() <= 1.0
+    };
+    if !(maximized || full_screen || minimized) {
+        if let Some(b) = now.filter(|b| g.bounds.as_ref().is_none_or(|kept| !near(kept, b))) {
+            out.before = g.bounds;
+            out.bounds = Some(b);
+        }
+    } else if os == Os::Linux && (maximized || full_screen) && !(g.maximized || g.full_screen) {
+        if let (Some(kept), Some(present), Some(before)) = (g.bounds, now, g.before) {
+            if near(&kept, &present) {
+                out.bounds = Some(before);
+                out.before = None;
+            }
+        }
+    }
+    out
 }
 
 struct OneWindow {
@@ -317,14 +354,11 @@ impl Shell {
         let maximized = window.is_maximized().unwrap_or(false);
         let full_screen = observed_full_screen(window).unwrap_or_else(|| window.is_fullscreen().unwrap_or(false));
         let minimized = window.is_minimized().unwrap_or(false);
-        let bounds = if maximized || full_screen || minimized { None } else { logical_bounds(window) };
+        let now = logical_bounds(window);
+        let bounds = if maximized || full_screen || minimized { None } else { now };
         log(format!("place of {}: {bounds:?} maximized {maximized} full screen {full_screen}", window.label()));
         if let Some(w) = self.windows.lock().unwrap().get_mut(window.label()) {
-            w.geometry.maximized = maximized;
-            w.geometry.full_screen = full_screen;
-            if bounds.is_some() {
-                w.geometry.bounds = bounds;
-            }
+            w.geometry = record_place(this_os(), w.geometry, now, maximized, full_screen, minimized);
         }
         self.changed();
     }
@@ -841,7 +875,7 @@ fn make_window(
         let _ = handle.emit_to(to.as_str(), "include-target-changed", serde_json::json!({ "absPaths": paths }));
     }));
     let geometry = entry
-        .map(|e| Geometry { bounds: e.bounds, maximized: e.is_maximized, full_screen: e.is_full_screen })
+        .map(|e| Geometry { bounds: e.bounds, maximized: e.is_maximized, full_screen: e.is_full_screen, before: None })
         .unwrap_or_default();
     // the kept editor state stands for the window until its editor tells a newer one
     let snapshot = entry.and_then(|e| e.editor_state.clone()).map(|state| Snapshot { generation: 0, seq: 0, state });
@@ -1231,6 +1265,40 @@ mod tests {
             assert_eq!(build_place(os, Some(&b), true), BuildPlace::Default);
             assert_eq!(build_place(os, Some(&b), false), BuildPlace::Default);
         }
+    }
+
+    #[test]
+    fn on_linux_a_mode_entered_gives_back_the_normal_place_its_size_took() {
+        let normal = Bounds { x: 60.0, y: 80.0, width: 820.0, height: 600.0 };
+        let max = Bounds { x: 0.0, y: 27.0, width: 1280.0, height: 749.0 };
+        let start = Geometry { bounds: Some(normal), ..Default::default() };
+        // the order Xfce gives: configure with the new size, then the state
+        let sized = record_place(Os::Linux, start, Some(max), false, false, false);
+        assert_eq!((sized.bounds, sized.before), (Some(max), Some(normal)));
+        let maximized = record_place(Os::Linux, sized, Some(max), true, false, false);
+        assert_eq!((maximized.bounds, maximized.maximized), (Some(normal), true));
+        // leaving: configure with the normal size while the state still says maximized, then the state
+        let back = record_place(Os::Linux, maximized, Some(normal), true, false, false);
+        assert_eq!(back.bounds, Some(normal));
+        let left = record_place(Os::Linux, back, Some(normal), false, false, false);
+        assert_eq!((left.bounds, left.maximized), (Some(normal), false));
+        // full screen the same way
+        let full = record_place(
+            Os::Linux,
+            record_place(Os::Linux, left, Some(max), false, false, false),
+            Some(max),
+            false,
+            true,
+            false,
+        );
+        assert_eq!((full.bounds, full.full_screen), (Some(normal), true));
+        // a window already in its mode keeps its place; elsewhere the place is not given back
+        assert_eq!(record_place(Os::Linux, maximized, Some(max), true, false, false).bounds, Some(normal));
+        for os in [Os::Mac, Os::Windows] {
+            assert_eq!(record_place(os, sized, Some(max), true, false, false).bounds, Some(max));
+        }
+        // a normal place recorded again unchanged does not lose the one before it
+        assert_eq!(record_place(Os::Linux, sized, Some(max), false, false, false).before, Some(normal));
     }
 
     #[test]
