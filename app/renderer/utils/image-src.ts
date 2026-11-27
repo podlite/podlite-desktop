@@ -54,8 +54,9 @@ export const makeImageResolver = (
   let disposed = false
 
   const refuse = (address: string, why: 'file' | 'document') => {
-    // once per address: a resolver reads each file once
     videoRefusals.set(address, why)
+    // a resolver owns an address once, however often a loader is refused for it
+    if (refused.has(address)) return
     refused.add(address)
     refusalOwners.set(address, (refusalOwners.get(address) ?? 0) + 1)
   }

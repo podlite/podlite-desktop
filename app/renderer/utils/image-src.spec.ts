@@ -278,6 +278,29 @@ describe('makeImageResolver with a video loader', () => {
     warn.mockRestore()
   })
 
+  it('a loader refused twice for one file still makes its resolver one owner of the refusal', async () => {
+    videoRefusals.clear()
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const twice = vi.fn(async (_src: string, { admit }: { signal: AbortSignal; admit: (total: number) => boolean }) => {
+      admit(101)
+      admit(101)
+      return null
+    })
+    const once = handLoader()
+    const first = makeImageResolver(vi.fn(), asset, twice, { file: 100, document: 100 })
+    const second = makeImageResolver(vi.fn(), asset, once.load, { file: 100, document: 100 })
+    await first.imageSrc('file:///d/big.mp4')
+    const b = Promise.resolve(second.imageSrc('file:///d/big.mp4'))
+    await flush()
+    once.reads[0].finish(101)
+    await b
+    second.dispose()
+    expect(videoRefusals.get(asset('file:///d/big.mp4'))).toBe('file')
+    first.dispose()
+    expect(videoRefusals.has(asset('file:///d/big.mp4'))).toBe(false)
+    warn.mockRestore()
+  })
+
   it('a resolver disposed twice gives up its refusal once: the other keeps the entry', async () => {
     videoRefusals.clear()
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})

@@ -7,7 +7,8 @@
 
 export type Dropped = { paths: string[]; x: number; y: number }
 
-// the editor's handlers choose by type: a picture by its type, any other file is read as text
+// the editor's handlers choose by type: the pictures its drop handler takes (imagePaste.js: PNG, JPEG, GIF, WebP, SVG)
+// by their type; any other file is read as text by CodeMirror
 const TYPES: Record<string, string> = {
   png: 'image/png',
   jpg: 'image/jpeg',
@@ -15,8 +16,6 @@ const TYPES: Record<string, string> = {
   gif: 'image/gif',
   webp: 'image/webp',
   svg: 'image/svg+xml',
-  bmp: 'image/bmp',
-  avif: 'image/avif',
   txt: 'text/plain',
   md: 'text/markdown',
   markdown: 'text/markdown',
