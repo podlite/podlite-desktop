@@ -770,7 +770,7 @@ fn place(window: &WebviewWindow, geometry: &Geometry) {
 fn observed_full_screen(window: &WebviewWindow) -> Option<bool> {
     #[cfg(target_os = "linux")]
     {
-        use gtk::prelude::{GtkWindowExt, WidgetExt};
+        use gtk::prelude::WidgetExt;
         if !gtk::is_initialized_main_thread() {
             return None;
         }
@@ -834,7 +834,10 @@ fn show_edit_keys(window: &WebviewWindow) {
                     let names = [("Cut", "edit-cut"), ("Copy", "edit-copy"), ("Paste", "edit-paste")];
                     let Some((_, id)) = names.iter().find(|(name, _)| text == *name) else { continue };
                     if let Some((_, key)) = crate::menu_spec::SHOWN_ONLY.iter().find(|(i, _)| i == id) {
-                        label.set_accel(gtk::gdk::unicode_to_keyval(*key as u32), gtk::gdk::ModifierType::CONTROL_MASK);
+                        label.set_accel(
+                            gtk::glib::translate::IntoGlib::into_glib(gtk::gdk::keys::Key::from_unicode(*key)),
+                            gtk::gdk::ModifierType::CONTROL_MASK,
+                        );
                         shown += 1;
                     }
                 }
