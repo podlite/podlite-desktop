@@ -565,8 +565,11 @@ pub(crate) fn run_command(app: &AppHandle, id: &str, source: Option<String>) {
         menu_target: menu_target.as_deref(),
         quit_running: shell.quit_running(),
         source_has_dialog: source.as_deref().is_some_and(|l| shell.has_dialog(l)),
+        target_has_dialog: source.as_deref().or(menu_target.as_deref()).is_some_and(|l| shell.has_dialog(l)),
     };
     let action = menu_spec::decide(menu_spec::this_os(), cfg!(feature = "devtools"), id, source.is_some(), &cx);
+    // which way a command came and what it did (the Linux checks tell a menu accelerator from the page's own key by it)
+    windows::log(format!("command {id} from {}: {action:?}", source.as_deref().unwrap_or("the menu")));
     let window = |label: &str| app.get_webview_window(label);
     match action {
         Action::Nothing => {}
@@ -595,6 +598,16 @@ pub(crate) fn run_command(app: &AppHandle, id: &str, source: Option<String>) {
             let _ = app.emit_to(label.as_str(), event, serde_json::json!({}));
             if cfg!(feature = "red-keys-double") {
                 let _ = app.emit_to(label.as_str(), event, serde_json::json!({}));
+            }
+        }
+        Action::Edit(_label, _command) =>
+        {
+            #[cfg(target_os = "linux")]
+            if let Some(w) = window(&_label) {
+                let _ = w.with_webview(move |webview| {
+                    use webkit2gtk::WebViewExt;
+                    webview.inner().execute_editing_command(_command);
+                });
             }
         }
         Action::OpenUrl(url) => {

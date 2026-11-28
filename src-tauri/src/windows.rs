@@ -809,6 +809,47 @@ fn watch_full_screen(app: &AppHandle, window: &WebviewWindow) {
     }
 }
 
+// On Linux Cut, Copy and Paste show their shortcut without registering it (menu_spec::SHOWN_ONLY), as Electron's roles
+// do: the label of each item in the window's own menu bar (muda makes one per window, a child of the window's box) gets
+// the shortcut by hand
+fn show_edit_keys(window: &WebviewWindow) {
+    #[cfg(target_os = "linux")]
+    {
+        let of = window.clone();
+        let _ = window.run_on_main_thread(move || {
+            use gtk::prelude::*;
+            let Ok(vbox) = of.default_vbox() else { return };
+            let Some(bar) = vbox.children().into_iter().find_map(|c| c.downcast::<gtk::MenuBar>().ok()) else {
+                log(format!("edit keys of {}: no menu bar", of.label()));
+                return;
+            };
+            let mut shown = 0;
+            for top in bar.children() {
+                let Some(menu) = top.downcast::<gtk::MenuItem>().ok().and_then(|t| t.submenu()) else { continue };
+                let Ok(menu) = menu.downcast::<gtk::Menu>() else { continue };
+                for entry in menu.children() {
+                    let Some(label) = entry.downcast::<gtk::Bin>().ok().and_then(|b| b.child()) else { continue };
+                    let Ok(label) = label.downcast::<gtk::AccelLabel>() else { continue };
+                    let text = label.text();
+                    let names = [("Cut", "edit-cut"), ("Copy", "edit-copy"), ("Paste", "edit-paste")];
+                    let Some((_, id)) = names.iter().find(|(name, _)| text == *name) else { continue };
+                    if let Some((_, key)) = crate::menu_spec::SHOWN_ONLY.iter().find(|(i, _)| i == id) {
+                        label.set_accel(gtk::gdk::unicode_to_keyval(*key as u32), gtk::gdk::ModifierType::CONTROL_MASK);
+                        shown += 1;
+                    }
+                }
+            }
+            if shown != crate::menu_spec::SHOWN_ONLY.len() {
+                log(format!("edit keys of {}: {shown} labels of {}", of.label(), crate::menu_spec::SHOWN_ONLY.len()));
+            }
+        });
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = window;
+    }
+}
+
 // Makes a window. With an entry of the session it gets that place and editor state; with a file, an offer of it waits
 // for the window to take it. A file that is gone leaves the window empty without a word; another refusal is said in
 // the window.
@@ -952,6 +993,7 @@ fn build(
     };
     place(&window, &geometry);
     watch_full_screen(app, &window);
+    show_edit_keys(&window);
     let events = app.clone();
     let of = label.to_string();
     window.on_window_event(move |event| {
