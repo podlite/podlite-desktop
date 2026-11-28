@@ -82,26 +82,6 @@ struct OneWindow {
     geometry: Geometry,
 }
 
-// A window to bring forward once its Open dialog has given the focus back (Linux): the file picked in the
-// Open dialog of window `from` is already open in `target`; asked at once, the window manager gave the focus back to
-// `from` after the dialog closed (measured), so it is asked again then
-#[derive(Debug, Clone, PartialEq)]
-pub(crate) struct ShowAfter {
-    from: String,
-    target: String,
-    since: std::time::Instant,
-}
-
-// how long a show waits for the focus to come back to its window
-const SHOW_AFTER_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
-
-// The first focus any window of the app gets ends the wait: the window the dialog was in, in time, brings the target
-// forward; any other window, or a late one, only ends it
-pub(crate) fn on_focus(pending: Option<&ShowAfter>, label: &str, now: std::time::Instant) -> Option<String> {
-    let p = pending?;
-    (p.from == label && now.saturating_duration_since(p.since) <= SHOW_AFTER_WAIT).then(|| p.target.clone())
-}
-
 pub struct Shell {
     registry: Mutex<Registry>,
     windows: Mutex<HashMap<String, OneWindow>>,
@@ -119,7 +99,6 @@ pub struct Shell {
     closes: Mutex<Closes>,
     // the empty window the start made when it had nothing to open, until its page listens
     startup: Mutex<Option<String>>,
-    show_after: Mutex<Option<ShowAfter>>,
 }
 
 // labels w1, w2, …: in the session the windows keep the order they were made in
@@ -156,7 +135,6 @@ impl Shell {
             on_the_way: AtomicUsize::new(0),
             closes: Mutex::new(Closes::default()),
             startup: Mutex::new(None),
-            show_after: Mutex::new(None),
         }
     }
 
@@ -345,16 +323,8 @@ impl Shell {
         }
     }
 
-    pub fn focus(&self, app: &AppHandle, label: &str, focused: bool) {
+    pub fn focus(&self, label: &str, focused: bool) {
         self.registry.lock().unwrap().focus(label, focused);
-        if focused {
-            let pending = self.show_after.lock().unwrap().take();
-            if let Some(window) =
-                on_focus(pending.as_ref(), label, std::time::Instant::now()).and_then(|t| app.get_webview_window(&t))
-            {
-                let _ = window.set_focus();
-            }
-        }
     }
 
     // a quit attempt runs: no new window comes meanwhile
@@ -398,11 +368,6 @@ impl Shell {
     // when the app quits, the session was already written with it.
     fn destroyed(self: &Arc<Self>, app: &AppHandle, label: &str) {
         self.closes.lock().unwrap().gone(label);
-        let mut show_after = self.show_after.lock().unwrap();
-        if show_after.as_ref().is_some_and(|p| p.from == label || p.target == label) {
-            *show_after = None;
-        }
-        drop(show_after);
         let outcome =
             if cfg!(feature = "red-barrier") { Outcome::Pending } else { self.barrier.lock().unwrap().gone(label) };
         self.apply(app, outcome);
@@ -992,7 +957,7 @@ fn build(
     window.on_window_event(move |event| {
         let shell = events.state::<Arc<Shell>>();
         match event {
-            WindowEvent::Focused(focused) => shell.focus(&events, &of, *focused),
+            WindowEvent::Focused(focused) => shell.focus(&of, *focused),
             WindowEvent::Moved(_) | WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => {
                 if let Some(window) = events.get_webview_window(&of) {
                     shell.place_changed(&window);
@@ -1019,36 +984,21 @@ fn build(
 // A file asked for from a window (or from the command line, with no window): the window that has it is shown; an
 // empty asking window takes it; otherwise a new window does. A file a closed window still saves into waits.
 pub fn open_file(app: &AppHandle, from: Option<&str>, path: &Path) {
-    open_file_as(app, from, path, false)
-}
-
-// the same, for a file picked in the Open dialog of window `from`
-pub fn open_picked(app: &AppHandle, from: Option<&str>, path: &Path) {
-    open_file_as(app, from, path, true)
-}
-
-fn open_file_as(app: &AppHandle, from: Option<&str>, path: &Path, picked: bool) {
     let shell = app.state::<Arc<Shell>>();
     let target = save::save_target(path).unwrap_or_else(|_| path.to_path_buf());
     // decided and claimed in one step (see Registry::route): a new window has its label already, and no Tauri window
     let Some(to) = shell.registry.lock().unwrap().route(&target, from) else { return };
     match to {
         OpenTo::Show(label) => {
+            // on the main thread: tao's set_focus asks GTK whether the window is visible, and GTK asked from another
+            // thread (Open runs in a blocking task) said no and the window stayed behind (Linux, measured
+            //: by the Open dialog 0 of 3, by a second launch 3 of 3)
             if let Some(window) = app.get_webview_window(&label) {
-                let _ = window.unminimize();
-                let _ = window.set_focus();
-                // Linux: the dialog gives the focus back to its window after it closes (ShowAfter); a window that has it
-                // already took it back before this, and the ask above comes after
-                let from_window = from
-                    .filter(|f| picked && this_os() == Os::Linux && *f != label)
-                    .and_then(|f| app.get_webview_window(f));
-                if let Some(source) = from_window.filter(|w| !w.is_focused().unwrap_or(true)) {
-                    *shell.show_after.lock().unwrap() = Some(ShowAfter {
-                        from: source.label().to_string(),
-                        target: label.clone(),
-                        since: std::time::Instant::now(),
-                    });
-                }
+                let w = window.clone();
+                let _ = window.run_on_main_thread(move || {
+                    let _ = w.unminimize();
+                    let _ = w.set_focus();
+                });
             }
         }
         OpenTo::AfterSave => shell.registry.lock().unwrap().open_after_save(&target),
@@ -1360,20 +1310,6 @@ mod tests {
         for os in [Os::Mac, Os::Windows] {
             assert_eq!(record_place(os, start, Some(nudged), false, false, false).bounds, Some(nudged));
         }
-    }
-
-    #[test]
-    fn a_show_after_the_dialog_waits_for_its_window_to_get_the_focus_back() {
-        let t0 = std::time::Instant::now();
-        let p = ShowAfter { from: "w3".into(), target: "w1".into(), since: t0 };
-        let in_time = t0 + std::time::Duration::from_millis(300);
-        assert_eq!(on_focus(Some(&p), "w3", in_time), Some("w1".to_string()));
-        // another window, or the target itself, only ends the wait; nothing waits, nothing to do
-        assert_eq!(on_focus(Some(&p), "w2", in_time), None);
-        assert_eq!(on_focus(Some(&p), "w1", in_time), None);
-        assert_eq!(on_focus(None, "w3", in_time), None);
-        // late: the focus came back for another reason
-        assert_eq!(on_focus(Some(&p), "w3", t0 + SHOW_AFTER_WAIT + std::time::Duration::from_millis(1)), None);
     }
 
     #[test]
