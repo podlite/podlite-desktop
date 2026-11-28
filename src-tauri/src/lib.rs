@@ -833,7 +833,13 @@ pub fn run() {
     builder
         // what comes from the system before the start waits here; it is there before any event
         .manage(std::sync::Mutex::new(system_open::Receiver::default()))
-        .plugin(tauri_plugin_opener::init())
+        // the opener plugin's page script opens a link with target=_blank itself, before the shell's guards see it
+        // (measured on Linux); a control build leaves the script out to show which guard takes such a link
+        .plugin(if cfg!(feature = "bare-links") {
+            tauri_plugin_opener::Builder::new().open_js_links_on_click(false).build()
+        } else {
+            tauri_plugin_opener::init()
+        })
         .plugin(tauri_plugin_dialog::init())
         // a menu item tells the window it is for (the focused one, else the last focused) the event the interface
         // listens to under the same name
