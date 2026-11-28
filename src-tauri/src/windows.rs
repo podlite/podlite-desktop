@@ -983,19 +983,9 @@ fn build(
 
 // A file asked for from a window (or from the command line, with no window): the window that has it is shown; an
 // empty asking window takes it; otherwise a new window does. A file a closed window still saves into waits.
-pub fn open_file(app: &AppHandle, from: Option<&str>, path: &Path) {
-    open_file_as(app, from, path, false)
-}
-
-// the same, for a file picked in the Open dialog of window `from`
-pub fn open_picked(app: &AppHandle, from: Option<&str>, path: &Path) {
-    open_file_as(app, from, path, true)
-}
-
-// how long after an Open dialog the window manager is done handing the focus back (ask_forward)
-const ASK_AGAIN_AFTER: std::time::Duration = std::time::Duration::from_millis(500);
-
-// A window brought forward, from the main thread: tao's set_focus on Linux asks GTK whether the window is visible first
+// A window brought forward, from the main thread: tao's set_focus on Linux asks GTK whether the window is visible first,
+// and Open runs in a blocking task. Under Xfce a window asked forward right after an Open dialog still stays behind the
+// dialog's window (plan D-87, S05: open; scenarios/linux/probe-show.sh, the shell's log shows the ask)
 fn ask_forward(window: &WebviewWindow) {
     let w = window.clone();
     let _ = window.run_on_main_thread(move || {
@@ -1005,7 +995,7 @@ fn ask_forward(window: &WebviewWindow) {
     });
 }
 
-fn open_file_as(app: &AppHandle, from: Option<&str>, path: &Path, picked: bool) {
+pub fn open_file(app: &AppHandle, from: Option<&str>, path: &Path) {
     let shell = app.state::<Arc<Shell>>();
     let target = save::save_target(path).unwrap_or_else(|_| path.to_path_buf());
     // decided and claimed in one step (see Registry::route): a new window has its label already, and no Tauri window
@@ -1018,15 +1008,6 @@ fn open_file_as(app: &AppHandle, from: Option<&str>, path: &Path, picked: bool) 
         OpenTo::Show(label) => {
             if let Some(window) = app.get_webview_window(&label) {
                 ask_forward(&window);
-                // Linux: when the file came from an Open dialog, the window manager hands the focus back to the dialog's
-                // window as the dialog goes, sometimes after this ask (measured 27.11, scenarios/linux/probe-show.sh:
-                // the active window went «Open File > c» or «Open File > a»): the ask is made again once that is over
-                if picked && this_os() == Os::Linux && from != Some(label.as_str()) {
-                    std::thread::spawn(move || {
-                        std::thread::sleep(ASK_AGAIN_AFTER);
-                        ask_forward(&window);
-                    });
-                }
             }
         }
         OpenTo::AfterSave => shell.registry.lock().unwrap().open_after_save(&target),
