@@ -1,7 +1,7 @@
 import { history } from '@codemirror/commands'
 import { EditorState } from '@codemirror/state'
 import { EditorView } from '@codemirror/view'
-import { runEdit, EditDeps } from './edit-commands'
+import { findFieldChanged, runEdit, EditDeps } from './edit-commands'
 
 // CodeMirror measures its text through ranges, which jsdom does not lay out (as App.window.spec.tsx)
 Range.prototype.getClientRects ??= () => ([] as unknown) as DOMRectList
@@ -59,5 +59,23 @@ describe('Undo, Redo and Select All of the Linux Edit menu', () => {
     }
     expect(view.state.doc.toString()).toBe('one two')
     expect(view.state.selection.main.empty).toBe(true)
+  })
+
+  it('a paste or a cut into the find panel tells its field; typing, other fields and the editor do not', () => {
+    const panel = document.body.appendChild(document.createElement('div'))
+    panel.className = 'cm-search'
+    const field = panel.appendChild(document.createElement('input'))
+    const other = document.body.appendChild(document.createElement('input'))
+    const input = (target: Element, inputType: string) => {
+      const e = new Event('input', { bubbles: true })
+      Object.defineProperty(e, 'inputType', { value: inputType })
+      Object.defineProperty(e, 'target', { value: target })
+      return e
+    }
+    expect(findFieldChanged(input(field, 'insertFromPaste'))).toBe(field)
+    expect(findFieldChanged(input(field, 'deleteByCut'))).toBe(field)
+    expect(findFieldChanged(input(field, 'insertText'))).toBeNull()
+    expect(findFieldChanged(input(other, 'insertFromPaste'))).toBeNull()
+    expect(findFieldChanged(input(document.body, 'insertFromPaste'))).toBeNull()
   })
 })

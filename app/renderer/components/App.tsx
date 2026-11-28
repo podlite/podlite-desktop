@@ -40,7 +40,7 @@ import { startMediaProbe } from '../media-probe'
 import { startVideoRetry } from '../video-retry'
 import { Dropped, giveAsDrop, passDrop } from '../native-drop'
 import { giveAsPaste, takeEmptyPaste } from '../native-paste'
-import { EditName, runEdit } from '../edit-commands'
+import { EditName, findFieldChanged, runEdit } from '../edit-commands'
 import { replaceVideos } from '../utils/pdf-video'
 import { outwardAddresses } from '../utils/outward'
 import { applyEdit, kept, Loaded } from '../utils/line-endings'
@@ -673,7 +673,11 @@ const App = () => {
       },
     ])
     for (const [event, run] of edits) getPlatform().on(event, run)
+    const tellFindField = (event: Event) =>
+      findFieldChanged(event)?.dispatchEvent(new Event('change', { bubbles: true }))
+    document.addEventListener('input', tellFindField, true)
     return () => {
+      document.removeEventListener('input', tellFindField, true)
       gone = true
       stop()
       getPlatform().off('edit-delete', deleteSelection)
