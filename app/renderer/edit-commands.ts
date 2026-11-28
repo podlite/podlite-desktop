@@ -29,3 +29,12 @@ export const runEdit = (name: EditName, deps: EditDeps): 'editor' | 'field' | 'n
   }
   return 'none'
 }
+
+// A paste or a cut into a field of the find panel by the menu brings no key up, and the panel takes its query on key up
+// or change (CodeMirror's search panel): the field is told it changed. Typing is left to the panel's own keys.
+export const findFieldChanged = (event: Event): HTMLInputElement | null => {
+  const target = event.target
+  const kind = (event as InputEvent).inputType ?? ''
+  if (!(target instanceof HTMLInputElement) || !target.closest('.cm-search')) return null
+  return kind === 'insertFromPaste' || kind === 'deleteByCut' ? target : null
+}
