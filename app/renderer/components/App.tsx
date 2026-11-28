@@ -40,6 +40,7 @@ import { startMediaProbe } from '../media-probe'
 import { startVideoRetry } from '../video-retry'
 import { Dropped, giveAsDrop, passDrop } from '../native-drop'
 import { giveAsPaste, takeEmptyPaste } from '../native-paste'
+import { EditName, runEdit } from '../edit-commands'
 import { replaceVideos } from '../utils/pdf-video'
 import { outwardAddresses } from '../utils/outward'
 import { applyEdit, kept, Loaded } from '../utils/line-endings'
@@ -652,10 +653,31 @@ const App = () => {
       if (view && !view.state.selection.main.empty) view.dispatch(view.state.replaceSelection(''))
     }
     getPlatform().on('edit-delete', deleteSelection)
+    // Undo, Redo and Select All of the Linux Edit menu (edit-commands.ts)
+    const edits: [string, () => void][] = ([
+      ['edit-undo', 'undo'],
+      ['edit-redo', 'redo'],
+      ['edit-select-all', 'selectAll'],
+    ] as [string, EditName][]).map(([event, name]) => [
+      event,
+      () => {
+        if (frozenRef.current) return
+        runEdit(name, {
+          view: () => {
+            const element = document.querySelector('.cm-editor')
+            return element ? EditorView.findFromDOM(element as HTMLElement) : null
+          },
+          active: () => document.activeElement,
+          exec: command => document.execCommand(command),
+        })
+      },
+    ])
+    for (const [event, run] of edits) getPlatform().on(event, run)
     return () => {
       gone = true
       stop()
       getPlatform().off('edit-delete', deleteSelection)
+      for (const [event, run] of edits) getPlatform().off(event, run)
     }
   }, [])
 

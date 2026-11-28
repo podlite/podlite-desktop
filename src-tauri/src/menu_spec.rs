@@ -114,6 +114,30 @@ pub const CLOSE_WINDOW: &str = "file-close-window";
 pub const QUIT: &str = "app-quit";
 pub const OPEN_IN_PREVIEW: &str = "view-open-in-preview";
 pub const DEVTOOLS: &str = "help-devtools";
+// the Edit items on Linux, the app's own commands (plan D-87, S10): the system's ready-made items do nothing there (muda's
+// GTK items send keys only with libxdo, and Undo and Redo it does not have). As Electron's roles: Undo, Redo and Select
+// All with their shortcuts registered, carried out by the page; Cut, Copy and Paste with the shortcut only shown (the
+// page keeps the keys), carried out by the web engine's own editing commands
+pub const EDIT_UNDO: &str = "edit-undo";
+pub const EDIT_REDO: &str = "edit-redo";
+pub const EDIT_SELECT_ALL: &str = "edit-select-all";
+pub const EDIT_CUT: &str = "edit-cut";
+pub const EDIT_COPY: &str = "edit-copy";
+pub const EDIT_PASTE: &str = "edit-paste";
+// the shortcut shown beside Cut, Copy and Paste on Linux, not registered (windows.rs show_edit_keys)
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub const SHOWN_ONLY: [(&str, char); 3] = [(EDIT_CUT, 'x'), (EDIT_COPY, 'c'), (EDIT_PASTE, 'v')];
+const EDIT_COMMANDS: [&str; 6] = [EDIT_UNDO, EDIT_REDO, EDIT_SELECT_ALL, EDIT_CUT, EDIT_COPY, EDIT_PASTE];
+
+// the web engine's editing command of a Linux Edit item
+pub fn editing_command(id: &str) -> Option<&'static str> {
+    match id {
+        EDIT_CUT => Some("Cut"),
+        EDIT_COPY => Some("Copy"),
+        EDIT_PASTE => Some("Paste"),
+        _ => None,
+    }
+}
 
 const fn keys(shift: bool, key: char) -> Option<Keys> {
     Some(Keys { shift, key })
@@ -178,9 +202,19 @@ pub fn menus(os: Os, devtools: bool) -> Vec<MenuSpec> {
         ],
         help: false,
     });
-    out.push(MenuSpec {
-        title: "Edit",
-        items: vec![
+    let edit = if os == Os::Linux {
+        vec![
+            command(EDIT_UNDO, "Undo", keys(false, 'z'), Run::Event, Target::Window),
+            command(EDIT_REDO, "Redo", keys(true, 'z'), Run::Event, Target::Window),
+            Item::Separator,
+            command(EDIT_CUT, "Cut", None, Run::Shell, Target::Window),
+            command(EDIT_COPY, "Copy", None, Run::Shell, Target::Window),
+            command(EDIT_PASTE, "Paste", None, Run::Shell, Target::Window),
+            command("edit-delete", "Delete", None, Run::Event, Target::Window),
+            command(EDIT_SELECT_ALL, "Select All", keys(false, 'a'), Run::Event, Target::Window),
+        ]
+    } else {
+        vec![
             native("Undo", Native::Undo),
             native("Redo", Native::Redo),
             Item::Separator,
@@ -189,9 +223,9 @@ pub fn menus(os: Os, devtools: bool) -> Vec<MenuSpec> {
             native("Paste", Native::Paste),
             command("edit-delete", "Delete", None, Run::Event, Target::Window),
             native("Select All", Native::SelectAll),
-        ],
-        help: false,
-    });
+        ]
+    };
+    out.push(MenuSpec { title: "Edit", items: edit, help: false });
     out.push(MenuSpec {
         title: "View",
         items: vec![
@@ -227,7 +261,12 @@ pub fn key_commands(os: Os, devtools: bool) -> Vec<(&'static str, Keys)> {
         .into_iter()
         .flat_map(|m| commands(m.items))
         .filter_map(|item| match item {
-            Item::Command { id, keys: Some(keys), run: Run::Shell | Run::Event, .. } => Some((id, keys)),
+            // the Linux Edit items take their keys through the menu's own accelerators, never from the window's handler
+            Item::Command { id, keys: Some(keys), run: Run::Shell | Run::Event, .. }
+                if !EDIT_COMMANDS.contains(&id) =>
+            {
+                Some((id, keys))
+            }
             _ => None,
         })
         .collect()
@@ -259,6 +298,8 @@ pub enum Action {
     DevTools(String),
     // the event of this name to the window
     Emit(String, &'static str),
+    // the web engine's editing command in the window (Linux Edit items)
+    Edit(String, &'static str),
     OpenUrl(&'static str),
 }
 
@@ -269,6 +310,8 @@ pub struct Context<'a> {
     pub menu_target: Option<&'a str>,
     pub quit_running: bool,
     pub source_has_dialog: bool,
+    // the window the command goes to has a dialog open
+    pub target_has_dialog: bool,
 }
 
 pub fn decide(os: Os, devtools: bool, id: &str, from_keys: bool, cx: &Context) -> Action {
@@ -286,8 +329,11 @@ pub fn decide(os: Os, devtools: bool, id: &str, from_keys: bool, cx: &Context) -
         // no window comes while a quit runs: it would stop the quit (D-80)
         (NEW, _, _) if cx.quit_running => Action::Nothing,
         (NEW, _, _) => Action::NewWindow,
+        // an Edit item does not reach a window under its dialog
+        (_, _, Target::Window) if EDIT_COMMANDS.contains(&id) && cx.target_has_dialog => Action::Nothing,
         (_, _, Target::Window) => match (id, window()) {
             (_, None) => Action::Nothing,
+            (_, Some(w)) if editing_command(id).is_some() => Action::Edit(w, editing_command(id).unwrap_or_default()),
             (CLOSE_WINDOW, Some(w)) => Action::Close(w),
             (DEVTOOLS, Some(w)) => Action::DevTools(w),
             (_, Some(w)) => match run {
@@ -462,7 +508,7 @@ mod tests {
     }
 
     fn cx<'a>(source: Option<&'a str>, menu_target: Option<&'a str>) -> Context<'a> {
-        Context { source, menu_target, quit_running: false, source_has_dialog: false }
+        Context { source, menu_target, quit_running: false, source_has_dialog: false, target_has_dialog: false }
     }
 
     #[test]
@@ -518,5 +564,67 @@ mod tests {
         // a key-sent id that has no shortcut, or is the system's, is not run
         assert_eq!(decide(Os::Windows, true, "help-website", true, &other), Action::Nothing);
         assert_eq!(decide(Os::Windows, true, OPEN_IN_PREVIEW, true, &other), Action::Nothing);
+    }
+
+    #[test]
+    fn linux_edit_items_are_the_apps_own_the_others_the_systems() {
+        let edit = |os| menus(os, false).into_iter().find(|m| m.title == "Edit").unwrap().items;
+        let linux: Vec<_> = edit(Os::Linux)
+            .into_iter()
+            .filter_map(|i| match i {
+                Item::Command { id, keys, run, target: Target::Window, .. } => {
+                    Some((id, keys.map(|k| (k.shift, k.key)), run))
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            linux,
+            vec![
+                (EDIT_UNDO, Some((false, 'z')), Run::Event),
+                (EDIT_REDO, Some((true, 'z')), Run::Event),
+                (EDIT_CUT, None, Run::Shell),
+                (EDIT_COPY, None, Run::Shell),
+                (EDIT_PASTE, None, Run::Shell),
+                ("edit-delete", None, Run::Event),
+                (EDIT_SELECT_ALL, Some((false, 'a')), Run::Event),
+            ]
+        );
+        for os in [Os::Mac, Os::Windows] {
+            let natives =
+                edit(os).into_iter().filter(|i| matches!(i, Item::Command { run: Run::Native(_), .. })).count();
+            assert_eq!(natives, 6, "{os:?} keeps the system's Edit items");
+        }
+        // their keys go through the menu, never through the window's own handler
+        for os in [Os::Linux, Os::Mac, Os::Windows] {
+            assert!(!key_commands(os, true).iter().any(|(id, _)| EDIT_COMMANDS.contains(id)));
+        }
+    }
+
+    #[test]
+    fn a_linux_edit_item_goes_to_its_window_and_not_under_its_dialog() {
+        let cx = |target_has_dialog| Context {
+            source: None,
+            menu_target: Some("w2"),
+            quit_running: false,
+            source_has_dialog: false,
+            target_has_dialog,
+        };
+        assert_eq!(decide(Os::Linux, false, EDIT_COPY, false, &cx(false)), Action::Edit("w2".into(), "Copy"));
+        assert_eq!(decide(Os::Linux, false, EDIT_CUT, false, &cx(false)), Action::Edit("w2".into(), "Cut"));
+        assert_eq!(decide(Os::Linux, false, EDIT_PASTE, false, &cx(false)), Action::Edit("w2".into(), "Paste"));
+        assert_eq!(decide(Os::Linux, false, EDIT_UNDO, false, &cx(false)), Action::Emit("w2".into(), EDIT_UNDO));
+        assert_eq!(
+            decide(Os::Linux, false, EDIT_SELECT_ALL, false, &cx(false)),
+            Action::Emit("w2".into(), EDIT_SELECT_ALL)
+        );
+        for id in EDIT_COMMANDS {
+            assert_eq!(decide(Os::Linux, false, id, false, &cx(true)), Action::Nothing, "{id} under a dialog");
+            assert_eq!(decide(Os::Linux, false, id, true, &cx(false)), Action::Nothing, "{id} from the window's keys");
+            let nowhere = Context { menu_target: None, ..cx(false) };
+            assert_eq!(decide(Os::Linux, false, id, false, &nowhere), Action::Nothing, "{id} with no window");
+        }
+        // elsewhere the ids do not exist: the system carries the items
+        assert_eq!(decide(Os::Windows, false, EDIT_COPY, false, &cx(false)), Action::Nothing);
     }
 }
