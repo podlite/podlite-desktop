@@ -96,19 +96,44 @@ fn share_of(_url: &str) -> Option<Target> {
     None
 }
 
-fn open_outside(app: &AppHandle, url: &str) -> Result<(), String> {
-    match target_of(url) {
+// Who handed a link to open outside, for the shell's log: on Linux a page link may come by on_navigation or by
+// on_new_window, and only the log tells the two apart (plan D-87, Г5, row H03)
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum LinkBy {
+    Interface,
+    Menu,
+    Navigation,
+    NewWindow,
+}
+
+fn link_line(url: &str, by: LinkBy, result: &Result<(), String>) -> String {
+    let by = match by {
+        LinkBy::Interface => "the interface",
+        LinkBy::Menu => "the menu",
+        LinkBy::Navigation => "on_navigation",
+        LinkBy::NewWindow => "on_new_window",
+    };
+    match result {
+        Ok(()) => format!("link {url} outside by {by}"),
+        Err(e) => format!("link {url} outside by {by} failed: {e}"),
+    }
+}
+
+fn open_outside(app: &AppHandle, url: &str, by: LinkBy) -> Result<(), String> {
+    let result = match target_of(url) {
         Some(Target::File(path)) => {
             app.opener().open_path(path.to_string_lossy(), None::<&str>).map_err(|e| e.to_string())
         }
         Some(Target::Web(url)) => app.opener().open_url(url, None::<&str>).map_err(|e| e.to_string()),
         None => Err(format!("{url}: not an address to open")),
-    }
+    };
+    windows::log(link_line(url, by, &result));
+    result
 }
 
 #[tauri::command]
 fn open_url(app: AppHandle, url: String) -> Result<(), String> {
-    open_outside(&app, &url)
+    open_outside(&app, &url, LinkBy::Interface)
 }
 
 // The page of the app itself, which the window may load: the bundled page (tauri://localhost on macOS and
@@ -147,7 +172,7 @@ pub(crate) fn build_window(app: &AppHandle, label: &str, place: windows::BuildPl
             if is_own_page(url, dev_url.as_ref()) {
                 return true;
             }
-            if let Err(e) = open_outside(&handle, url.as_str()) {
+            if let Err(e) = open_outside(&handle, url.as_str(), LinkBy::Navigation) {
                 eprintln!("podlite: {e}");
             }
             false
@@ -164,7 +189,7 @@ pub(crate) fn build_window(app: &AppHandle, label: &str, place: windows::BuildPl
         builder
     } else {
         builder.on_new_window(move |url, _features| {
-            if let Err(e) = open_outside(&handle, url.as_str()) {
+            if let Err(e) = open_outside(&handle, url.as_str(), LinkBy::NewWindow) {
                 eprintln!("podlite: {e}");
             }
             NewWindowResponse::Deny
@@ -611,7 +636,7 @@ pub(crate) fn run_command(app: &AppHandle, id: &str, source: Option<String>) {
             }
         }
         Action::OpenUrl(url) => {
-            if let Err(e) = open_outside(app, url) {
+            if let Err(e) = open_outside(app, url, LinkBy::Menu) {
                 eprintln!("podlite: {e}");
             }
         }
@@ -875,6 +900,27 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // the twins read which way a link went from this line (scenarios/linux/includes-links.sh, row H03)
+    #[test]
+    fn the_link_line_names_who_handed_the_link() {
+        let ok = Ok(());
+        assert_eq!(
+            link_line("https://a.example/x", LinkBy::Navigation, &ok),
+            "link https://a.example/x outside by on_navigation"
+        );
+        assert_eq!(
+            link_line("https://a.example/x", LinkBy::NewWindow, &ok),
+            "link https://a.example/x outside by on_new_window"
+        );
+        assert_eq!(
+            link_line("file:///n/a.txt", LinkBy::Interface, &ok),
+            "link file:///n/a.txt outside by the interface"
+        );
+        assert_eq!(link_line("https://a.example/", LinkBy::Menu, &ok), "link https://a.example/ outside by the menu");
+        let failed = Err("no handler".to_string());
+        assert_eq!(link_line("x", LinkBy::Navigation, &failed), "link x outside by on_navigation failed: no handler");
+    }
 
     // About on Windows and Linux shows the copyright of the config, which the config inside the app does not carry
     #[test]
