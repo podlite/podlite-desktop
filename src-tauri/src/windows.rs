@@ -987,7 +987,11 @@ pub fn open_file(app: &AppHandle, from: Option<&str>, path: &Path) {
     let shell = app.state::<Arc<Shell>>();
     let target = save::save_target(path).unwrap_or_else(|_| path.to_path_buf());
     // decided and claimed in one step (see Registry::route): a new window has its label already, and no Tauri window
-    let Some(to) = shell.registry.lock().unwrap().route(&target, from) else { return };
+    let Some(to) = shell.registry.lock().unwrap().route(&target, from) else {
+        log(format!("open: {} from {from:?}: nothing to do", target.display()));
+        return;
+    };
+    log(format!("open: {} from {from:?}: {to:?}", target.display()));
     match to {
         OpenTo::Show(label) => {
             // on the main thread: tao's set_focus asks GTK whether the window is visible, and GTK asked from another
@@ -997,7 +1001,8 @@ pub fn open_file(app: &AppHandle, from: Option<&str>, path: &Path) {
                 let w = window.clone();
                 let _ = window.run_on_main_thread(move || {
                     let _ = w.unminimize();
-                    let _ = w.set_focus();
+                    let focus = w.set_focus();
+                    log(format!("show {}: visible {:?}, focus {focus:?}", w.label(), w.is_visible()));
                 });
             }
         }
