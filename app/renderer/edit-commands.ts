@@ -30,11 +30,13 @@ export const runEdit = (name: EditName, deps: EditDeps): 'editor' | 'field' | 'n
   return 'none'
 }
 
-// A paste or a cut into a field of the find panel by the menu brings no key up, and the panel takes its query on key up
-// or change (CodeMirror's search panel): the field is told it changed. Typing is left to the panel's own keys.
+// A paste, a cut, an undo or a redo in a field of the find panel by the menu brings no key up, and the panel takes its
+// query on key up or change (CodeMirror's search panel): the field is told it changed. Typing is left to the panel's own
+// keys. (Measured on Linux: an Undo from the menu gave the field its old query and left the old matches.)
+const told = new Set(['insertFromPaste', 'deleteByCut', 'historyUndo', 'historyRedo'])
 export const findFieldChanged = (event: Event): HTMLInputElement | null => {
   const target = event.target
   const kind = (event as InputEvent).inputType ?? ''
   if (!(target instanceof HTMLInputElement) || !target.closest('.cm-search')) return null
-  return kind === 'insertFromPaste' || kind === 'deleteByCut' ? target : null
+  return told.has(kind) ? target : null
 }
