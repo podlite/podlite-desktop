@@ -107,6 +107,13 @@ enum LinkBy {
 }
 
 fn link_line(url: &str, by: LinkBy, result: &Result<(), String>) -> String {
+    // a web address without its query and fragment, which may carry a key; the path is what tells links apart
+    let parsed = Url::parse(url).ok().filter(|u| matches!(u.scheme(), "http" | "https")).map(|mut u| {
+        u.set_query(None);
+        u.set_fragment(None);
+        u.to_string()
+    });
+    let url = parsed.as_deref().unwrap_or(url);
     let by = match by {
         LinkBy::Interface => "the interface",
         LinkBy::Menu => "the menu",
@@ -924,6 +931,10 @@ mod tests {
             "link file:///n/a.txt outside by the interface"
         );
         assert_eq!(link_line("https://a.example/", LinkBy::Menu, &ok), "link https://a.example/ outside by the menu");
+        assert_eq!(
+            link_line("https://a.example/x?key=secret#part", LinkBy::Navigation, &ok),
+            "link https://a.example/x outside by on_navigation"
+        );
         let failed = Err("no handler".to_string());
         assert_eq!(link_line("x", LinkBy::Navigation, &failed), "link x outside by on_navigation failed: no handler");
     }
