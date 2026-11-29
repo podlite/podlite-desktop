@@ -172,7 +172,7 @@ describe('the export resolves its pictures and waits for them', () => {
   it('a local picture: the export waits until the main process answers and holds the data URL', async () => {
     let answer: (v: string | null) => void = () => {}
     const read = vi.fn(() => new Promise<string | null>(resolve => (answer = resolve)))
-    const { state } = exportOf('=picture a.png\n', read)
+    const { state } = exportOf('=for picture :src<a.png>\n', read)
     await tick(500)
     expect(read).toHaveBeenCalledWith('/tmp/a.png')
     expect(state.done).toBe(false)
@@ -184,7 +184,7 @@ describe('the export resolves its pictures and waits for them', () => {
   })
 
   it('a picture that could not be read keeps its file address, and the export does not wait for it', async () => {
-    const { state } = exportOf('=picture missing.png\n', () => Promise.resolve(null))
+    const { state } = exportOf('=for picture :src<missing.png>\n', () => Promise.resolve(null))
     await tick(100)
     expect(state.done).toBe(true)
     expect(state.html).toContain('src="file:///tmp/missing.png"')
@@ -192,7 +192,7 @@ describe('the export resolves its pictures and waits for them', () => {
 
   it('a video keeps its file address: it is not read into the page', async () => {
     const read = vi.fn(() => Promise.resolve('data:video/mp4;base64,AAAA'))
-    const { state } = exportOf('=picture clip.mp4\n', read)
+    const { state } = exportOf('=for picture :src<clip.mp4>\n', read)
     await tick(100)
     expect(state.done).toBe(true)
     expect(read).not.toHaveBeenCalled()
@@ -200,9 +200,9 @@ describe('the export resolves its pictures and waits for them', () => {
   })
 
   it('each export reads its pictures anew: a picture changed on disk between two exports', async () => {
-    const first = exportOf('=picture a.png\n', () => Promise.resolve('data:image/png;base64,FIRST'))
+    const first = exportOf('=for picture :src<a.png>\n', () => Promise.resolve('data:image/png;base64,FIRST'))
     await tick(100)
-    const second = exportOf('=picture a.png\n', () => Promise.resolve('data:image/png;base64,SECOND'))
+    const second = exportOf('=for picture :src<a.png>\n', () => Promise.resolve('data:image/png;base64,SECOND'))
     await tick(100)
     expect(first.state.html).toContain('FIRST')
     expect(second.state.done).toBe(true)
@@ -211,10 +211,10 @@ describe('the export resolves its pictures and waits for them', () => {
 
   it('an export does not wait for the pictures of another export', async () => {
     const slow = exportOf(
-      '=picture slow.png\n',
+      '=for picture :src<slow.png>\n',
       () => new Promise<string | null>(() => {}),
     )
-    const quick = exportOf('=picture quick.png\n', () => Promise.resolve('data:image/png;base64,QUICK'))
+    const quick = exportOf('=for picture :src<quick.png>\n', () => Promise.resolve('data:image/png;base64,QUICK'))
     await tick(200)
     expect(quick.state.done).toBe(true)
     expect(slow.state.done).toBe(false)
@@ -225,7 +225,7 @@ describe('the export resolves its pictures and waits for them', () => {
     const readMediaAsDataUrl = vi.fn(() => new Promise<string | null>(resolve => (answer = resolve)))
     setPlatform(fakePlatform({ readMediaAsDataUrl }))
     try {
-      const { state } = exportOf('=picture a.png\n')
+      const { state } = exportOf('=for picture :src<a.png>\n')
       await tick(500)
       expect(readMediaAsDataUrl).toHaveBeenCalledWith('/tmp/a.png')
       expect(state.done).toBe(false)

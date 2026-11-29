@@ -1,8 +1,8 @@
 [
   {
     "doc": "pictures.podlite",
-    "construct": "=picture with a caption, P<> in text",
-    "norm": "3135-3160",
+    "construct": "=for picture :src with a caption, P<> in text",
+    "norm": "3247-3323",
     "signs": [
       { "selector": "img", "count": 2 },
       { "selector": "img[src^='data:image/png']", "count": 2 },
@@ -11,7 +11,7 @@
   },
   {
     "doc": "video.podlite",
-    "construct": "=picture of a video (an extension of the app, not of the norm)",
+    "construct": "=for picture :src of a video (an extension of the app, not of the norm)",
     "norm": "-",
     "signs": [{ "selector": "video source[src='file:///corpus/media/clip.mp4']", "count": 1 }]
   },

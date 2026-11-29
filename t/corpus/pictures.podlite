@@ -1,7 +1,7 @@
 =begin pod
 =head1 Pictures
 
-=picture media/dot.png
+=for picture :src<media/dot.png>
 A dot near the document
 
 =para

@@ -223,7 +223,7 @@ describe('the window export', () => {
     const w = await mountWindow({ showSaveDialog, exportPdf, writeTextFile })
     try {
       await w.send('file', {
-        content: '=picture media/clip.mp4\n',
+        content: '=for picture :src<media/clip.mp4>\n',
         filePath: '/n/doc.podlite',
         fileType: 'podlite',
         offerId: 1,
@@ -388,11 +388,11 @@ describe('the window document: saving and taking files', () => {
     })
     const w = await mountWindow({ loadVideo, mediaUrl: (u: string) => u })
     try {
-      await w.send('file', { content: '=picture v.mp4\n', filePath: '/n/a.podlite', fileType: 'podlite' })
+      await w.send('file', { content: '=for picture :src<v.mp4>\n', filePath: '/n/a.podlite', fileType: 'podlite' })
       await w.send('view-preview-toggle', {})
       await settle()
       expect(reads.map(r => r.src)).toEqual(['file:///n/v.mp4'])
-      await w.send('file', { content: '=picture w.mp4\n', filePath: '/n/b.podlite', fileType: 'podlite' })
+      await w.send('file', { content: '=for picture :src<w.mp4>\n', filePath: '/n/b.podlite', fileType: 'podlite' })
       await settle()
       expect(reads[0].signal.aborted).toBe(true)
       const wRead = reads.find(r => r.src === 'file:///n/w.mp4')!
@@ -1135,5 +1135,203 @@ describe('the window: the addresses that leave it are real file URLs', () => {
     } finally {
       w.unmount()
     }
+  })
+})
+
+describe('the window: a picture pasted or dropped into the editor', () => {
+  // jsdom's File has no arrayBuffer
+  const imageFile = (name: string) =>
+    Object.assign(new File([new Uint8Array([1, 2, 3])], name, { type: 'image/png' }), {
+      arrayBuffer: () => Promise.resolve(new Uint8Array([1, 2, 3]).buffer),
+    })
+  // what an engine hands the page: the file both as an item and in the list of files
+  const transfer = (file: File) => ({
+    getData: () => '',
+    types: ['Files'],
+    files: [file],
+    items: [{ kind: 'file', type: file.type, getAsFile: () => file }],
+  })
+  const view = () => EditorView.findFromDOM(document.querySelector<HTMLElement>('.cm-editor')!)!
+  const give = async (kind: 'paste' | 'drop', file: File) => {
+    await act(async () => {
+      view().focus()
+      view().dispatch({ selection: { anchor: view().state.doc.length } })
+      const event = new Event(kind, { bubbles: true, cancelable: true })
+      Object.defineProperty(event, kind === 'paste' ? 'clipboardData' : 'dataTransfer', { value: transfer(file) })
+      view().contentDOM.dispatchEvent(event)
+    })
+    await settle()
+  }
+  // the shell answers each picture read with a data URL naming the path it was asked for
+  const reader = () => vi.fn((path: string) => Promise.resolve(`data:image/png;base64,${btoa(path)}`))
+  const dataUrlOf = (path: string) => `data:image/png;base64,${btoa(path)}`
+  const shown = () => ({
+    srcs: Array.from(document.querySelectorAll('.content img')).map(img => img.getAttribute('src')),
+    captions: Array.from(document.querySelectorAll('.content .caption')).map(c => c.textContent?.trim()),
+  })
+  // the text a paste or a drop at the end of a saved document leaves in the editor
+  const written = async (kind: 'paste' | 'drop', file: File, filePath: string, overrides: Partial<Platform> = {}) => {
+    const w = await mountWindow(overrides)
+    try {
+      await w.send('file', { content: 'text\n', filePath, fileType: 'podlite', offerId: 1 })
+      await settle()
+      await give(kind, file)
+      return w.editorText()
+    } finally {
+      w.unmount()
+    }
+  }
+  // a document's preview: what the shell was asked to read and what was drawn
+  const previewOf = async (content: string, filePath: string, overrides: Partial<Platform> = {}) => {
+    const readMediaAsDataUrl = reader()
+    const w = await mountWindow({ readMediaAsDataUrl, ...overrides })
+    try {
+      await w.send('file', { content, filePath, fileType: 'podlite', offerId: 1 })
+      await w.send('view-preview-toggle', {})
+      await settle()
+      return { reads: readMediaAsDataUrl.mock.calls.map(([path]) => path), ...shown(), text: w.preview() }
+    } finally {
+      w.unmount()
+    }
+  }
+
+  // the shell saves each picture under a name of its own, not the one asked for
+  const savedAs = (name: string) => ({ saveMedia: vi.fn(() => Promise.resolve(name)) })
+
+  it.each<['paste' | 'drop', string, string, string]>([
+    ['paste', '', 'shot-7.png', '=for picture :src<media/shot-7.png>'],
+    ['drop', 'photo.png', 'photo-2.png', '=for picture :src<media/photo-2.png>'],
+    ['drop', 'a b.png', 'a b-2.png', "=for picture :src('media/a b-2.png')"],
+  ])(
+    'a %s writes the picture the shell saved with :src, and the preview draws that file',
+    async (kind, name, saved, directive) => {
+      const text = await written(kind, imageFile(name), '/notes/a.podlite', savedAs(saved))
+      expect(text).toBe(`text\n${directive}\n`)
+      const preview = await previewOf(text, '/notes/a.podlite')
+      expect(preview.reads).toEqual([`/notes/media/${saved}`])
+      expect(preview.srcs).toEqual([dataUrlOf(`/notes/media/${saved}`)])
+    },
+  )
+
+  it('a pasted picture the shell keeps under the asked name is named in the date and time format', async () => {
+    const text = await written('paste', imageFile(''), '/notes/a.podlite')
+    expect(text).toMatch(/^text\n=for picture :src<media\/\d{4}-\d\d-\d\d-\d{6}-screenshot\.png>\n$/)
+  })
+
+  it('the preview of the same editor draws a dropped picture once the editor hands it its text', async () => {
+    // only the editor's poll of its text is held: the test runs the live one once, in place of the 300 ms tick
+    const polls = new Map<number, () => void>()
+    const setInterval = window.setInterval
+    const clearInterval = window.clearInterval
+    let next = -1
+    const spy = vi
+      .spyOn(window, 'setInterval')
+      .mockImplementation((fn: TimerHandler, ms?: number, ...rest: unknown[]) => {
+        if (ms !== 300 || typeof fn !== 'function') return setInterval(fn, ms, ...rest)
+        polls.set(next, () => fn())
+        return next--
+      })
+    const clearSpy = vi.spyOn(window, 'clearInterval').mockImplementation((id?: number) => {
+      if (id !== undefined && polls.has(id)) polls.delete(id)
+      else clearInterval(id)
+    })
+    let w: Awaited<ReturnType<typeof mountWindow>> | undefined
+    try {
+      w = await mountWindow({ readMediaAsDataUrl: reader(), ...savedAs('photo.png') })
+      await w.send('file', { content: 'text\n', filePath: '/notes/a.podlite', fileType: 'podlite', offerId: 1 })
+      await w.send('view-preview-toggle', {})
+      await settle()
+      await give('drop', imageFile('photo.png'))
+      expect(shown().srcs).toEqual([])
+      expect(polls.size).toBe(1)
+      await act(async () => {
+        polls.forEach(poll => poll())
+      })
+      await settle()
+      expect(shown().srcs).toEqual([dataUrlOf('/notes/media/photo.png')])
+    } finally {
+      w?.unmount()
+      spy.mockRestore()
+      clearSpy.mockRestore()
+    }
+  })
+
+  it('the page handed to the shell for a PDF holds the picture of :src', async () => {
+    const exportPdf = vi.fn((_html: string, _path: string) => Promise.resolve())
+    const showSaveDialog = vi.fn(() => Promise.resolve({ canceled: false, filePath: '/out/a.pdf' }))
+    const readMediaAsDataUrl = reader()
+    // jsdom loads no picture; an engine marks a loaded one complete, and the export goes on
+    const complete = Object.getOwnPropertyDescriptor(HTMLImageElement.prototype, 'complete')!
+    Object.defineProperty(HTMLImageElement.prototype, 'complete', { configurable: true, get: () => true })
+    const w = await mountWindow({ exportPdf, showSaveDialog, readMediaAsDataUrl })
+    try {
+      await w.send('file', {
+        content: '=for picture :src<media/photo.png>\n',
+        filePath: '/notes/a.podlite',
+        fileType: 'podlite',
+        offerId: 1,
+      })
+      await settle()
+      await w.send('exportPdf', {})
+      await drain(() => exportPdf.mock.calls.length > 0)
+      expect(exportPdf.mock.calls[0][0]).toContain(`src="${dataUrlOf('/notes/media/photo.png')}"`)
+    } finally {
+      w.unmount()
+      Object.defineProperty(HTMLImageElement.prototype, 'complete', complete)
+    }
+  })
+
+  it('a document restored in preview draws the picture of :src', async () => {
+    const readMediaAsDataUrl = reader()
+    const w = await mountWindow({ readMediaAsDataUrl })
+    try {
+      await w.send('file', {
+        content: '=for picture :src<media/photo.png>\n',
+        filePath: '/notes/a.podlite',
+        fileType: 'podlite',
+        editorState: { isPreviewMode: true },
+        offerId: 1,
+      })
+      await settle()
+      expect(shown().srcs).toEqual([dataUrlOf('/notes/media/photo.png')])
+    } finally {
+      w.unmount()
+    }
+  })
+
+  it('on Windows a dropped picture keeps the system separator for now, and the preview draws it next to the document', async () => {
+    const text = await written('drop', imageFile('photo.png'), 'C:\\notes\\a.podlite', { pathKind: 'win32' })
+    expect(text).toBe('text\n=for picture :src<media\\photo.png>\n')
+    const preview = await previewOf(text, 'C:\\notes\\a.podlite', { pathKind: 'win32' })
+    expect(preview.reads).toEqual(['C:\\notes\\media\\photo.png'])
+    expect(preview.srcs).toEqual([dataUrlOf('C:\\notes\\media\\photo.png')])
+  })
+
+  it('a picture written in the old form, with its path as the first line, is a caption and no picture', async () => {
+    const preview = await previewOf('=picture media/photo.png\n', '/notes/a.podlite')
+    expect(preview.srcs).toEqual([])
+    expect(preview.reads).toEqual([])
+    expect(preview.captions).toEqual(['media/photo.png'])
+  })
+
+  it('a picture of data:Key is drawn from its =data block, with no read by the shell', async () => {
+    const png =
+      'iVBORw0KGgoAAAANSUhEUgAAAAMAAAAFCAYAAACAcVaiAAAAS0lEQVR4AWPOPfjpvWZSW4db' +
+      'ZLk+kwTHP24HUQYGfi4WTiZVAcYfDtIMDCJc/38xK6TWth37wcrw7cufF8yeeWUGrL8Z33Ey' +
+      '/t0HAMBnF2nt5sNRAAAAAElFTkSuQmCC'
+    const doc = [
+      '=begin data :key<Logo> :filename<Logo.png> :mime-type<image/png>',
+      '= :encoding<base64>',
+      png.slice(0, 72),
+      png.slice(72, 144),
+      png.slice(144),
+      '=end data',
+      '',
+      '=for picture :src<data:Logo>',
+      '',
+    ].join('\n')
+    const preview = await previewOf(doc, '/notes/a.podlite')
+    expect(preview.reads).toEqual([])
+    expect(preview.srcs).toEqual([`data:image/png;base64,${png}`])
   })
 })

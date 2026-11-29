@@ -1,6 +1,6 @@
 =begin pod
 =head1 Video
 
-=picture media/clip.mp4
+=for picture :src<media/clip.mp4>
 
 =end pod
