@@ -968,10 +968,28 @@ const App = () => {
     [],
   )
 
-  // a control build of the closed kit (plan D-87): a second title bar drawn by the interface over the window's own
+  // a control build of the closed kit (plan D-87): a second title bar drawn by the interface over the window's own; fixed
+  // above the editor, which otherwise covers it (28.11: in flow it was in the accessibility tree only, not on the screen)
   const doubleTitle =
     import.meta.env.VITE_PODLITE_RED === 'double-title' ? (
-      <div role="heading" aria-level={1} style={{ height: 28, padding: '6px 12px', font: '13px sans-serif' }}>
+      <div
+        role="heading"
+        aria-level={1}
+        style={{
+          position: 'fixed',
+          top: 0,
+          left: 0,
+          right: 0,
+          zIndex: 1000,
+          height: 28,
+          padding: '6px 12px',
+          boxSizing: 'border-box',
+          font: '13px sans-serif',
+          textAlign: 'center',
+          background: '#dedede',
+          borderBottom: '1px solid #b0b0b0',
+        }}
+      >
         {windowTitle(getPaths(), filePath, isTextChanged)}
       </div>
     ) : null
