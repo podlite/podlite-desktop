@@ -684,14 +684,22 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn the_sweep_asks_the_system_whether_a_process_is_there_on_unix() {
+        // the child goes with the test, also when an assertion fails before its kill
+        struct Reaped(std::process::Child);
+        impl Drop for Reaped {
+            fn drop(&mut self) {
+                let _ = self.0.kill();
+                let _ = self.0.wait();
+            }
+        }
         let root = tempfile::tempdir().unwrap();
-        let mut child = std::process::Command::new("sleep").arg("30").spawn().unwrap();
-        let name = format!("podlite-export-{}-1", child.id());
+        let mut child = Reaped(std::process::Command::new("sleep").arg("30").spawn().unwrap());
+        let name = format!("podlite-export-{}-1", child.0.id());
         fs::create_dir(root.path().join(&name)).unwrap();
         fs::create_dir(root.path().join("podlite-export-1-1")).unwrap();
         assert!(sweep_stale(root.path(), process_alive).is_empty(), "running and not ours: kept");
-        child.kill().unwrap();
-        child.wait().unwrap();
+        child.0.kill().unwrap();
+        child.0.wait().unwrap();
         assert_eq!(sweep_stale(root.path(), process_alive), [root.path().join(&name)], "ended: swept, init's kept");
     }
 
