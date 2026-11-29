@@ -38,7 +38,7 @@ describe('a local video in the preview, when the document changes', () => {
     const draw = (file: string, images: ReturnType<typeof makeImageResolver>) =>
       act(() => {
         ReactDOM.render(
-          <div>{onConvertSource('=picture v.mp4\n', file, false, undefined, undefined, images).result}</div>,
+          <div>{onConvertSource('=for picture :src<v.mp4>\n', file, false, undefined, undefined, images).result}</div>,
           root,
         )
       })
@@ -72,18 +72,24 @@ describe('a local video in the preview, when the document changes', () => {
 
   it('a read of the old document still running when it is left makes no address at all', async () => {
     let finishA = () => {}
-    const loadA = (_src: string, { admit }: { signal: AbortSignal; admit: (n: number) => boolean }) =>
-      new Promise<Blob | null>(resolve => (finishA = () => resolve(admit(4) ? new Blob(['abcd']) : null)))
+    const started: string[] = []
+    const loadA = (src: string, { admit }: { signal: AbortSignal; admit: (n: number) => boolean }) => {
+      started.push(src)
+      return new Promise<Blob | null>(resolve => (finishA = () => resolve(admit(4) ? new Blob(['abcd']) : null)))
+    }
     const root = document.body.appendChild(document.createElement('div'))
     try {
       const a = makeImageResolver(() => Promise.resolve(null), asset, loadA)
       await act(() => {
         ReactDOM.render(
-          <div>{onConvertSource('=picture v.mp4\n', '/d/a.podlite', false, undefined, undefined, a).result}</div>,
+          <div>
+            {onConvertSource('=for picture :src<v.mp4>\n', '/d/a.podlite', false, undefined, undefined, a).result}
+          </div>,
           root,
         )
       })
       await flush()
+      expect(started).toEqual(['file:///d/v.mp4'])
       a.dispose()
       finishA()
       await flush()
