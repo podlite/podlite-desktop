@@ -175,9 +175,8 @@ pub(crate) fn build_window(app: &AppHandle, label: &str, place: windows::BuildPl
             if is_own_page(url, dev_url.as_ref()) {
                 return true;
             }
-            if let Err(e) = open_outside(&handle, url.as_str(), LinkBy::Navigation) {
-                eprintln!("podlite: {e}");
-            }
+            // a failure is in the link line already; its error text may carry the address (target_of, the opener)
+            let _ = open_outside(&handle, url.as_str(), LinkBy::Navigation);
             false
         })
     };
@@ -192,9 +191,8 @@ pub(crate) fn build_window(app: &AppHandle, label: &str, place: windows::BuildPl
         builder
     } else {
         builder.on_new_window(move |url, _features| {
-            if let Err(e) = open_outside(&handle, url.as_str(), LinkBy::NewWindow) {
-                eprintln!("podlite: {e}");
-            }
+            // a failure is in the link line already; its error text may carry the address (target_of, the opener)
+            let _ = open_outside(&handle, url.as_str(), LinkBy::NewWindow);
             NewWindowResponse::Deny
         })
     };
