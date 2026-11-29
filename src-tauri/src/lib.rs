@@ -637,9 +637,8 @@ pub(crate) fn run_command(app: &AppHandle, id: &str, source: Option<String>) {
             }
         }
         Action::OpenUrl(url) => {
-            if let Err(e) = open_outside(app, url, LinkBy::Menu) {
-                eprintln!("podlite: {e}");
-            }
+            // a failure is in the link line already; its error text may carry the address (target_of, the opener)
+            let _ = open_outside(app, url, LinkBy::Menu);
         }
     }
 }
