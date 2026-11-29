@@ -106,14 +106,10 @@ enum LinkBy {
     NewWindow,
 }
 
+// The line names the address's scheme, not the address: any part of an address may carry a key or a person's name
+// (its query, its path, a mailto:), and which way a link went is all the line is for; a twin knows its own click.
 fn link_line(url: &str, by: LinkBy, result: &Result<(), String>) -> String {
-    // a web address without its query and fragment, which may carry a key; the path is what tells links apart
-    let parsed = Url::parse(url).ok().filter(|u| matches!(u.scheme(), "http" | "https")).map(|mut u| {
-        u.set_query(None);
-        u.set_fragment(None);
-        u.to_string()
-    });
-    let url = parsed.as_deref().unwrap_or(url);
+    let scheme = Url::parse(url).map(|u| u.scheme().to_string()).unwrap_or_else(|_| "unreadable".to_string());
     let by = match by {
         LinkBy::Interface => "the interface",
         LinkBy::Menu => "the menu",
@@ -121,8 +117,8 @@ fn link_line(url: &str, by: LinkBy, result: &Result<(), String>) -> String {
         LinkBy::NewWindow => "on_new_window",
     };
     match result {
-        Ok(()) => format!("link {url} outside by {by}"),
-        Err(e) => format!("link {url} outside by {by} failed: {e}"),
+        Ok(()) => format!("link ({scheme}) outside by {by}"),
+        Err(_) => format!("link ({scheme}) outside by {by} failed"),
     }
 }
 
@@ -918,25 +914,17 @@ mod tests {
     #[test]
     fn the_link_line_names_who_handed_the_link() {
         let ok = Ok(());
-        assert_eq!(
-            link_line("https://a.example/x", LinkBy::Navigation, &ok),
-            "link https://a.example/x outside by on_navigation"
-        );
-        assert_eq!(
-            link_line("https://a.example/x", LinkBy::NewWindow, &ok),
-            "link https://a.example/x outside by on_new_window"
-        );
-        assert_eq!(
-            link_line("file:///n/a.txt", LinkBy::Interface, &ok),
-            "link file:///n/a.txt outside by the interface"
-        );
-        assert_eq!(link_line("https://a.example/", LinkBy::Menu, &ok), "link https://a.example/ outside by the menu");
-        assert_eq!(
-            link_line("https://a.example/x?key=secret#part", LinkBy::Navigation, &ok),
-            "link https://a.example/x outside by on_navigation"
-        );
-        let failed = Err("no handler".to_string());
-        assert_eq!(link_line("x", LinkBy::Navigation, &failed), "link x outside by on_navigation failed: no handler");
+        assert_eq!(link_line("https://a.example/x", LinkBy::Navigation, &ok), "link (https) outside by on_navigation");
+        assert_eq!(link_line("https://a.example/x", LinkBy::NewWindow, &ok), "link (https) outside by on_new_window");
+        assert_eq!(link_line("file:///n/a.txt", LinkBy::Interface, &ok), "link (file) outside by the interface");
+        assert_eq!(link_line("http://a.example/", LinkBy::Menu, &ok), "link (http) outside by the menu");
+        // no part of the address reaches the line: not its path, query, fragment or user, nor a mail address
+        for url in ["https://u:p@a.example/KEY1/x?token=KEY2#KEY3", "mailto:someone@a.example?subject=KEY4", "x KEY5"] {
+            let line = link_line(url, LinkBy::Navigation, &ok);
+            assert!(!line.contains("KEY") && !line.contains("someone") && !line.contains("u:p"), "{line}");
+        }
+        let failed = Err("file:///n/KEY6: no handler".to_string());
+        assert_eq!(link_line("x", LinkBy::Navigation, &failed), "link (unreadable) outside by on_navigation failed");
     }
 
     // About on Windows and Linux shows the copyright of the config, which the config inside the app does not carry
