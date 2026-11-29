@@ -67,6 +67,8 @@ webdriver = ["dep:tauri-plugin-webdriver"]
 # control builds for the closed kit: the window built without its navigation guard, or without its new-window guard
 red-nav = []
 red-new-window = []
+# control build: the running app drops the documents a second launch hands it
+red-second-argv = []
 # control build: the opener plugin without its page script, so a link with target=_blank reaches the shell
 bare-links = []
 # control builds for saving: a save written in place, and a save taken for an outside change

@@ -818,6 +818,8 @@ pub fn run() {
     // come to the front, to this one and ends; the plugin goes first, as it asks
     #[cfg(not(feature = "store"))]
     let builder = builder.plugin(tauri_plugin_single_instance::init(|app, args, cwd| {
+        // a control build drops the second launch's documents, keeping only its wish to come to the front
+        let args = if cfg!(feature = "red-second-argv") { args.into_iter().take(1).collect() } else { args };
         let request = system_open::request_of(&args, Path::new(&cwd));
         let pushed = app.state::<std::sync::Mutex<system_open::Receiver>>().lock().unwrap().push(request);
         match pushed {
