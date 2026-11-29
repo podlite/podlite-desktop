@@ -1250,9 +1250,12 @@ describe('the window: a picture pasted or dropped into the editor', () => {
       await settle()
       expect(shown().srcs).toEqual([dataUrlOf('/notes/media/photo.png')])
     } finally {
-      w?.unmount()
-      spy.mockRestore()
-      clearSpy.mockRestore()
+      try {
+        w?.unmount()
+      } finally {
+        spy.mockRestore()
+        clearSpy.mockRestore()
+      }
     }
   })
 
