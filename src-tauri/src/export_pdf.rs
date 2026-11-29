@@ -679,6 +679,22 @@ mod tests {
         assert!(exports.active().is_empty());
     }
 
+    // the same on Unix: a running child keeps its folder, an ended one gives it up, and a process the
+    // system will not let us signal (EPERM: init, not ours) is taken as there
+    #[cfg(unix)]
+    #[test]
+    fn the_sweep_asks_the_system_whether_a_process_is_there_on_unix() {
+        let root = tempfile::tempdir().unwrap();
+        let mut child = std::process::Command::new("sleep").arg("30").spawn().unwrap();
+        let name = format!("podlite-export-{}-1", child.id());
+        fs::create_dir(root.path().join(&name)).unwrap();
+        fs::create_dir(root.path().join("podlite-export-1-1")).unwrap();
+        assert!(sweep_stale(root.path(), process_alive).is_empty(), "running and not ours: kept");
+        child.kill().unwrap();
+        child.wait().unwrap();
+        assert_eq!(sweep_stale(root.path(), process_alive), [root.path().join(&name)], "ended: swept, init's kept");
+    }
+
     // the real check of processes against the sweep: a running child keeps its folder, an ended one gives it up
     #[cfg(windows)]
     #[test]
