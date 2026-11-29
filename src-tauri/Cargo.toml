@@ -52,6 +52,8 @@ idna = "=1.1.0"
 [target.'cfg(target_os = "linux")'.dependencies]
 webkit2gtk = "=2.0.2"
 gtk = "=0.18.2"
+# the X server's time for a window brought forward after the Open dialog (plan D-87, S05); the version wry already brings
+gdkx11 = "=0.18.2"
 
 [dev-dependencies]
 tempfile = "=3.27.0"
@@ -69,6 +71,8 @@ red-nav = []
 red-new-window = []
 # control build: the running app drops the documents a second launch hands it (plan D-87, H06)
 red-second-argv = []
+# control build: a window brought forward after the Open dialog takes tao's way, with the last user event's time (D-87, S05)
+red-show-stale = []
 # control build: the opener plugin without its page script, so a link with target=_blank reaches the shell (plan D-87, H03)
 bare-links = []
 # control builds for D-78: a save written in place, and a save taken for an outside change

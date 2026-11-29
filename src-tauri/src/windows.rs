@@ -1029,18 +1029,51 @@ fn build(
 // A file asked for from a window (or from the command line, with no window): the window that has it is shown; an
 // empty asking window takes it; otherwise a new window does. A file a closed window still saves into waits.
 // A window brought forward, from the main thread: tao's set_focus on Linux asks GTK whether the window is visible first,
-// and Open runs in a blocking task. Under Xfce a window asked forward right after an Open dialog still stays behind the
-// dialog's window (plan D-87, S05: open; scenarios/linux/probe-show.sh, the shell's log shows the ask)
-fn ask_forward(window: &WebviewWindow) {
+// and Open runs in a blocking task. tao presents with GDK_CURRENT_TIME, for which GTK takes the time of the last user
+// event - after an Open dialog the Enter in it - and under Xfce the window stayed behind the dialog's parent, which the
+// window manager focused later. A window asked forward by the dialog's choice is presented with the X server's time of
+// a fresh event instead (plan D-87, S05: 0 of 3 before, 3 of 3 with it). Only then: a fresh time without a person's
+// action would let a background request take the focus, so a second launch and the system's opens keep tao's way.
+#[cfg_attr(not(target_os = "linux"), allow(unused_variables))]
+fn ask_forward(window: &WebviewWindow, by_dialog: bool) {
     let w = window.clone();
     let _ = window.run_on_main_thread(move || {
         let _ = w.unminimize();
+        // a hidden window stays hidden, as tao's set_focus keeps it
+        #[cfg(target_os = "linux")]
+        if by_dialog && !cfg!(feature = "red-show-stale") && w.is_visible().unwrap_or(false) {
+            if let Some(time) = present_with_server_time(&w) {
+                log(format!("show {}: presented with server time {time}", w.label()));
+                return;
+            }
+        }
         let focus = w.set_focus();
         log(format!("show {}: visible {:?}, focus {focus:?}", w.label(), w.is_visible()));
     });
 }
 
+// The window presented with the time the X server gives a fresh event; none when the window is not an X11 one
+// (Wayland) or has no GDK window yet
+#[cfg(target_os = "linux")]
+fn present_with_server_time(window: &WebviewWindow) -> Option<u32> {
+    use gtk::prelude::*;
+    let gtk_window = window.gtk_window().ok()?;
+    let x11 = gtk_window.window()?.downcast::<gdkx11::X11Window>().ok()?;
+    let time = gdkx11::functions::x11_get_server_time(&x11);
+    gtk_window.present_with_time(time);
+    Some(time)
+}
+
 pub fn open_file(app: &AppHandle, from: Option<&str>, path: &Path) {
+    open_file_asked(app, from, path, false);
+}
+
+// A file chosen in this process's Open dialog: the window that has it is brought forward with a fresh time (ask_forward)
+pub fn open_file_from_dialog(app: &AppHandle, from: Option<&str>, path: &Path) {
+    open_file_asked(app, from, path, true);
+}
+
+fn open_file_asked(app: &AppHandle, from: Option<&str>, path: &Path, by_dialog: bool) {
     let shell = app.state::<Arc<Shell>>();
     let target = save::save_target(path).unwrap_or_else(|_| path.to_path_buf());
     // decided and claimed in one step (see Registry::route): a new window has its label already, and no Tauri window
@@ -1052,7 +1085,7 @@ pub fn open_file(app: &AppHandle, from: Option<&str>, path: &Path) {
     match to {
         OpenTo::Show(label) => {
             if let Some(window) = app.get_webview_window(&label) {
-                ask_forward(&window);
+                ask_forward(&window, by_dialog);
             }
         }
         OpenTo::AfterSave => shell.registry.lock().unwrap().open_after_save(&target),

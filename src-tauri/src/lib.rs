@@ -575,7 +575,7 @@ fn open_with_dialog(app: &AppHandle, from: Option<String>) {
         if path.is_dir() {
             return;
         }
-        windows::open_file(&app, from.as_deref(), &path);
+        windows::open_file_from_dialog(&app, from.as_deref(), &path);
     });
 }
 
