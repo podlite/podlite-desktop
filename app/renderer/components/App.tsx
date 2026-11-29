@@ -256,6 +256,9 @@ const exportSource = (text: string) =>
   import.meta.env.VITE_PODLITE_RED === 'export-formula' ? text.replace(/^(=formula\n).*$/m, '$1x^2') : text
 const exportedHtml = (html: string) => {
   if (import.meta.env.VITE_PODLITE_RED === 'export-file-url') return html.replace(/file:\/\/\/[A-Za-z]:\//g, 'file:///')
+  // the Linux control: a link's file: address loses its folder
+  if (import.meta.env.VITE_PODLITE_RED === 'export-file-folder')
+    return html.replace(/href="file:\/\/\/[^"]*\/([^"/]+)"/g, 'href="file:///$1"')
   if (import.meta.env.VITE_PODLITE_RED !== 'export-html') return html
   const doc = new DOMParser().parseFromString(html, 'text/html')
   doc.querySelectorAll('.formula').forEach(formula => formula.remove())
