@@ -3,6 +3,7 @@
 =begin pod :released-in<upcoming>
 =head2 Upcoming
 
+=item update the Podlite libraries to the 0.2.0 release: Cmd- or Ctrl-click on an C«L<>» link in the editor opens it again, a display formula in the preview is drawn when MathJax finishes loading while the formula waits for it, and a selector names a C<=data-table> by C<data-table> rather than C<table>
 =item update the Podlite libraries to the 0.1.0 release: a picture pasted or dropped into a Podlite document is written as C«=for picture :src<…>», and a C<=picture> with no source set shows its text as the caption
 =item a picture can come from a C<=data> block of the same document, written C«:src<data:Key>»
 =item CSV and TSV data tables take the first row as the header unless C<header=absent> is given
