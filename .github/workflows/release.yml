@@ -1,7 +1,8 @@
 name: Release
 
-# The Tauri release, started by a version tag v<version>; the version in package.json must match it and is x.y.z: no
-# prereleases are planned, so there is no feed for them either.
+# The Tauri release, started by a version tag v<version> or by hand (workflow_dispatch) on a branch. The version comes
+# from package.json and is x.y.z; when the run is started by a tag, the tag must match it. No prereleases are planned,
+# so there is no feed for them either.
 #
 # Everything lands in a draft. Publishing is a manual step, so nothing reaches users until the build has been checked:
 # while the release is a draft its feeds are unreachable.
