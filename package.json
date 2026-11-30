@@ -3,7 +3,7 @@
   "productName": "podlite",
   "author": "Aliaksandr Zahatski",
   "license": "MIT",
-  "version": "0.9.0",
+  "version": "0.10.0",
   "description": "Podlite markup editor with live preview; Markdown files open natively",
   "repository": {
     "type": "git",
