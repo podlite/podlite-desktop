@@ -1259,22 +1259,22 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@podlite/diagram@npm:^0.1.0":
-  version: 0.1.0
-  resolution: "@podlite/diagram@npm:0.1.0"
+"@podlite/diagram@npm:^0.2.0":
+  version: 0.2.0
+  resolution: "@podlite/diagram@npm:0.2.0"
   dependencies:
-    "@podlite/schema": "npm:0.1.0"
+    "@podlite/schema": "npm:0.2.0"
     mermaid: "npm:^11.16.1"
   peerDependencies:
     react: ^16.0.0 || ^17.0.0 || ^18 || ^19
     react-dom: ^16.0.0 || ^17.0.0 || ^18 || ^19
-  checksum: 10/81aa8d037468651838a26064d505eba4a84c54142955fe2a9c9fa762037bee987e2392fc43f1594674a3332f52a7954949ccdf921477749f50298b54855c31af
+  checksum: 10/a59926da3cd70a4dfa29bc0407a428c013eff709279f9d5dd19b97a5cd31fde68e24f64978bf3104112d92bf509abd4c0c9792bfe77ba7b870f18594afe31b1d
   languageName: node
   linkType: hard
 
-"@podlite/editor-react@npm:^0.1.0":
-  version: 0.1.0
-  resolution: "@podlite/editor-react@npm:0.1.0"
+"@podlite/editor-react@npm:^0.2.0":
+  version: 0.2.0
+  resolution: "@podlite/editor-react@npm:0.2.0"
   dependencies:
     "@codemirror/autocomplete": "npm:^6.18.6"
     "@codemirror/commands": "npm:^6.1.0"
@@ -1288,14 +1288,14 @@ __metadata:
     "@lezer/common": "npm:^1.5.0"
     "@lezer/highlight": "npm:^1.2.1"
     "@lezer/markdown": "npm:^1.0.0"
-    "@podlite/highlight": "npm:0.1.0"
-    "@podlite/schema": "npm:0.1.0"
-    "@podlite/to-jsx": "npm:0.1.0"
+    "@podlite/highlight": "npm:0.2.0"
+    "@podlite/schema": "npm:0.2.0"
+    "@podlite/to-jsx": "npm:0.2.0"
     "@uiw/codemirror-extensions-basic-setup": "npm:^4.23.8"
     "@uiw/codemirror-extensions-events": "npm:^4.23.8"
     "@uiw/codemirror-themes": "npm:^4.23.8"
     dom-to-image-more: "npm:^3.7.2"
-    podlite: "npm:0.1.0"
+    podlite: "npm:0.2.0"
     shiki: "npm:^3.21.0"
     tslib: "npm:^2.8.1"
   peerDependencies:
@@ -1304,28 +1304,28 @@ __metadata:
     "@podlite/to-jsx": "*"
     react: ^16.0.0 || ^17.0.0 || ^18 || ^19
     react-dom: ^16.0.0 || ^17.0.0 || ^18 || ^19
-  checksum: 10/1f38a50081f3aa217035411d1b3aaa35f8132cfb855b7dc79caa0e6f278d67d93e84b257210610c63697701123fc7e82f91744c5b56fbedb3b2dfd26f667ff6e
+  checksum: 10/7c7cfab268b414f558cd4a6bd0d470a4057020674c57f972b0de49189af4194d0718c5b4eca4ae4de337d7dce9b666d5b62bb950b492b20ddd823938e64bb3c7
   languageName: node
   linkType: hard
 
-"@podlite/formula@npm:0.1.0":
-  version: 0.1.0
-  resolution: "@podlite/formula@npm:0.1.0"
+"@podlite/formula@npm:0.2.0":
+  version: 0.2.0
+  resolution: "@podlite/formula@npm:0.2.0"
   dependencies:
-    "@podlite/schema": "npm:0.1.0"
+    "@podlite/schema": "npm:0.2.0"
   peerDependencies:
     react: ^16.0.0 || ^17.0.0 || ^18 || ^19
     react-dom: ^16.0.0 || ^17.0.0 || ^18 || ^19
-  checksum: 10/c7b932780030343ddfca893d5787ccbcafe5cc01f677c4cf1d627657195a9d04eecdaff46ff47bcc0424d7b16960597538825cfdcd7a0d9864538887cf8ba07b
+  checksum: 10/5e40e940c749b80c24d29cb200189da37723bf4c65229a112e67d78bf8817022a9db97906cfd3345072031a435891818be596514099b191de9d3525c57f943b0
   languageName: node
   linkType: hard
 
-"@podlite/highlight@npm:0.1.0":
-  version: 0.1.0
-  resolution: "@podlite/highlight@npm:0.1.0"
+"@podlite/highlight@npm:0.2.0":
+  version: 0.2.0
+  resolution: "@podlite/highlight@npm:0.2.0"
   dependencies:
-    "@podlite/schema": "npm:0.1.0"
-    "@podlite/textmate": "npm:0.1.0"
+    "@podlite/schema": "npm:0.2.0"
+    "@podlite/textmate": "npm:0.2.0"
   peerDependencies:
     "@podlite/schema": "*"
     react: ^16.0.0 || ^17.0.0 || ^18 || ^19
@@ -1334,27 +1334,27 @@ __metadata:
   peerDependenciesMeta:
     shiki:
       optional: true
-  checksum: 10/0010c8b3842ea098113013b1dd72710eddca22fc253af7baab7726b60358efb7d4f053063017f06eb5bbd993067099e11ba2293ddf61912540622dec5673d4da
+  checksum: 10/47dac84f9d6fd30fef0216644cef93be2d4e030857e09a7ed000fe97fa78dc75d7ed84e1b35ee29f339a77dfc26f9616ed68e8f00dc5a21d91e7a208350fa545
   languageName: node
   linkType: hard
 
-"@podlite/image@npm:^0.1.0":
-  version: 0.1.0
-  resolution: "@podlite/image@npm:0.1.0"
+"@podlite/image@npm:^0.2.0":
+  version: 0.2.0
+  resolution: "@podlite/image@npm:0.2.0"
   dependencies:
-    "@podlite/schema": "npm:^0.1.0"
+    "@podlite/schema": "npm:^0.2.0"
   peerDependencies:
     react: ^16.0.0 || ^17.0.0 || ^18 || ^19
     react-dom: ^16.0.0 || ^17.0.0 || ^18 || ^19
-  checksum: 10/827d0660ec3c5287e0cf66bbc3dba3b23789e6d9f6331940a82b8b1e48d0ecc3fa6038a09f343a6c54f7a170599350a6c21cec77bf8ac52554250a8f6d21b2e3
+  checksum: 10/1fa8fadcc4d1a2830ba3eb55615d122a99f715455905175c974065973ec62786e001a2ba25d4541d786532e102aac2ed2481c7164836c882c8f457733d5ce098
   languageName: node
   linkType: hard
 
-"@podlite/markdown@npm:0.1.0":
-  version: 0.1.0
-  resolution: "@podlite/markdown@npm:0.1.0"
+"@podlite/markdown@npm:0.2.0":
+  version: 0.2.0
+  resolution: "@podlite/markdown@npm:0.2.0"
   dependencies:
-    "@podlite/schema": "npm:0.1.0"
+    "@podlite/schema": "npm:0.2.0"
     remark-gfm: "npm:^4.0.1"
     remark-math: "npm:^6.0.0"
     remark-parse: "npm:^11.0.0"
@@ -1362,13 +1362,13 @@ __metadata:
   peerDependencies:
     react: ^16.0.0 || ^17.0.0 || ^18 || ^19
     react-dom: ^16.0.0 || ^17.0.0 || ^18 || ^19
-  checksum: 10/f20db7a9be9d928dea61ea16195552bcf07cb7d056438bf339e76560d4769aa9705eb94ba8d89e9184385898629be3dcab15c42e30dbb95f6978870740150f53
+  checksum: 10/6aeba2d192eb6605695a4847955b9dd4d15f9ff8dfe342d3ec68a373ce434d939da5afd9644da73d56a1b36e5d228d8e54da957de576521f09290ed98e8d2687
   languageName: node
   linkType: hard
 
-"@podlite/schema@npm:0.1.0, @podlite/schema@npm:^0.1.0":
-  version: 0.1.0
-  resolution: "@podlite/schema@npm:0.1.0"
+"@podlite/schema@npm:0.2.0, @podlite/schema@npm:^0.2.0":
+  version: 0.2.0
+  resolution: "@podlite/schema@npm:0.2.0"
   dependencies:
     ajv: "npm:^8.20.0"
     entities: "npm:^4.5.0"
@@ -1377,27 +1377,27 @@ __metadata:
     marked: "npm:16.4.2"
     nanoid: "npm:^3.3.20"
     slugify: "npm:^1.6.6"
-  checksum: 10/28135cc03105fdfe8ce00aa132debae5051e774765f8355cd7f8ac926d9c23160dc0c616091481a6752315a19bd84c052b5d727390e924483c2f5c81d3b2e77a
+  checksum: 10/2415f076fb2b12ff737b377f72e906a5e829204ed328d8ff7e19957cc31db65181b85f793070dfa5c0acf5f391d83963f53b84d9632b9a952a1e2d5069044c0d
   languageName: node
   linkType: hard
 
-"@podlite/textmate@npm:0.1.0":
-  version: 0.1.0
-  resolution: "@podlite/textmate@npm:0.1.0"
-  checksum: 10/2fe5d2c7a660e4083365c9a2f9a1cf18cc67908dacac94e293a49322b2c533dcc01f14af799b95d427539f0d9690a4731e6f9b489fadb5d2bb426db9411a5305
+"@podlite/textmate@npm:0.2.0":
+  version: 0.2.0
+  resolution: "@podlite/textmate@npm:0.2.0"
+  checksum: 10/49adffb187a72845d3f0c412299a8de089beefb427a6db7c5c741d80ae6dbebb08b7dce87311f61643520442adb792703d769724779a5029815dfd3e22a7ce03
   languageName: node
   linkType: hard
 
-"@podlite/to-jsx@npm:0.1.0, @podlite/to-jsx@npm:^0.1.0":
-  version: 0.1.0
-  resolution: "@podlite/to-jsx@npm:0.1.0"
+"@podlite/to-jsx@npm:0.2.0, @podlite/to-jsx@npm:^0.2.0":
+  version: 0.2.0
+  resolution: "@podlite/to-jsx@npm:0.2.0"
   dependencies:
-    "@podlite/diagram": "npm:^0.1.0"
-    "@podlite/highlight": "npm:0.1.0"
-    "@podlite/schema": "npm:0.1.0"
-    "@podlite/toc": "npm:0.1.0"
+    "@podlite/diagram": "npm:^0.2.0"
+    "@podlite/highlight": "npm:0.2.0"
+    "@podlite/schema": "npm:0.2.0"
+    "@podlite/toc": "npm:0.2.0"
     entities: "npm:^4.5.0"
-    podlite: "npm:0.1.0"
+    podlite: "npm:0.2.0"
     shiki: "npm:^3.21.0"
   peerDependencies:
     "@podlite/diagram": "*"
@@ -1405,19 +1405,19 @@ __metadata:
     "@podlite/schema": "*"
     react: ^16.0.0 || ^17.0.0 || ^18 || ^19
     react-dom: ^16.0.0 || ^17.0.0 || ^18 || ^19
-  checksum: 10/9580cbad0e12f88bb68473bd3574767a038a7a665663773b5fc6e04c966c1376051e88b89224b066df0ea58f1dce10033f2eb18c8880a7b4b7b6d337eb2d0c88
+  checksum: 10/9376de5231c39797017a619d61e28110eaa6424e70929bbcc13201e42362eef4975d5c3ee85ea11a9dc2152590d35ee01627e2fe78693edbac39ec5bdf2b0efa
   languageName: node
   linkType: hard
 
-"@podlite/toc@npm:0.1.0":
-  version: 0.1.0
-  resolution: "@podlite/toc@npm:0.1.0"
+"@podlite/toc@npm:0.2.0":
+  version: 0.2.0
+  resolution: "@podlite/toc@npm:0.2.0"
   dependencies:
-    "@podlite/schema": "npm:0.1.0"
+    "@podlite/schema": "npm:0.2.0"
   peerDependencies:
     react: ^16.0.0 || ^17.0.0 || ^18 || ^19
     react-dom: ^16.0.0 || ^17.0.0 || ^18 || ^19
-  checksum: 10/db6730e0c09baf110a85f6b075ff578948c5fa963aed9b87482f8d32c7928af02d9af0f13409619a2cd8d9778f7fd729e20f70b11501b8f297ad79d0da18e1db
+  checksum: 10/a0df392720e0054b6a7fa073d95418b0d74c42393ba3979ac917fdf39056093662d95177ef43016c368f7ce6b62e67134e7fd76b22c7e158d315777b026481e7
   languageName: node
   linkType: hard
 
@@ -6272,23 +6272,23 @@ __metadata:
   languageName: node
   linkType: hard
 
-"podlite@npm:0.1.0, podlite@npm:^0.1.0":
-  version: 0.1.0
-  resolution: "podlite@npm:0.1.0"
+"podlite@npm:0.2.0, podlite@npm:^0.2.0":
+  version: 0.2.0
+  resolution: "podlite@npm:0.2.0"
   dependencies:
-    "@podlite/diagram": "npm:^0.1.0"
-    "@podlite/formula": "npm:0.1.0"
-    "@podlite/image": "npm:^0.1.0"
-    "@podlite/markdown": "npm:0.1.0"
-    "@podlite/schema": "npm:^0.1.0"
-    "@podlite/toc": "npm:0.1.0"
+    "@podlite/diagram": "npm:^0.2.0"
+    "@podlite/formula": "npm:0.2.0"
+    "@podlite/image": "npm:^0.2.0"
+    "@podlite/markdown": "npm:0.2.0"
+    "@podlite/schema": "npm:^0.2.0"
+    "@podlite/toc": "npm:0.2.0"
     nanoid: "npm:^3.3.20"
   peerDependencies:
     react: ^16.0.0 || ^17.0.0 || ^18 || ^19
     react-dom: ^16.0.0 || ^17.0.0 || ^18 || ^19
   bin:
     podlite: ./bin/podlite.js
-  checksum: 10/b04f3f765737eefc645314650816847ee98dc0d45ccbc1551a78703aecfcc71298dcb03526e26b59f1853a3315c60f85b95aabfeafd762465a2130c68283df35
+  checksum: 10/b40e9cc32ee479709b682e685667f809f20e5b68370e41f9fba977cc00299e3b3f8f6d9a5965498df93f0c3205b815c1f4adc3c772d448449269fcd1a73f6b23
   languageName: node
   linkType: hard
 
@@ -6296,9 +6296,9 @@ __metadata:
   version: 0.0.0-use.local
   resolution: "podlite@workspace:."
   dependencies:
-    "@podlite/editor-react": "npm:^0.1.0"
-    "@podlite/schema": "npm:^0.1.0"
-    "@podlite/to-jsx": "npm:^0.1.0"
+    "@podlite/editor-react": "npm:^0.2.0"
+    "@podlite/schema": "npm:^0.2.0"
+    "@podlite/to-jsx": "npm:^0.2.0"
     "@tauri-apps/api": "npm:^2.12.4"
     "@tauri-apps/cli": "npm:^2.12.3"
     "@types/jsdom": "npm:^16"
@@ -6312,7 +6312,7 @@ __metadata:
     jest-serializer-html: "npm:^7.0.0"
     jsdom: "npm:^26.1.0"
     npm-run-all: "npm:^4.1.5"
-    podlite: "npm:^0.1.0"
+    podlite: "npm:^0.2.0"
     prettier: "npm:^2.2.1"
     react: "npm:17.0.2"
     react-dom: "npm:17.0.2"
