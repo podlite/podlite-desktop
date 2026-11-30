@@ -1,7 +1,15 @@
 {
-  "fill": {
-    "automatic-gradient": "extended-srgb:0.93333,0.95686,0.97255,1.00000"
-  },
+  "fill-specializations": [
+    {
+      "value": {
+        "automatic-gradient": "extended-srgb:0.93333,0.95686,0.97255,1.00000"
+      }
+    },
+    {
+      "appearance": "dark",
+      "value": "automatic"
+    }
+  ],
   "groups": [
     {
       "layers": [
@@ -21,6 +29,19 @@
         },
         {
           "fill": "automatic",
+          "hidden-specializations": [
+            {
+              "value": false
+            },
+            {
+              "appearance": "dark",
+              "value": true
+            },
+            {
+              "appearance": "tinted",
+              "value": true
+            }
+          ],
           "image-name": "icon-layer-bg.svg",
           "name": "icon-layer-bg"
         }
