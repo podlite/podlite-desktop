@@ -22,6 +22,10 @@ Range.prototype.getBoundingClientRect ??= () => new DOMRect()
 // nor scroll: the editor scrolls its preview from a timer that can fire after a test on a slow machine
 Element.prototype.scrollTo ??= () => {}
 
+// the app is loaded while the file is collected: its first load through Vite takes as long as the machine makes it,
+// and inside a test it would count against that test's limit
+const { default: App } = await import('./App')
+
 // the whole window with a shell whose include reads wait until the test answers them
 const mountWindow = async (overrides: Partial<Platform> = {}) => {
   const listeners = new Map<string, Set<ShellListener<any>>>()
@@ -40,7 +44,6 @@ const mountWindow = async (overrides: Partial<Platform> = {}) => {
     ...overrides,
   })
   setPlatform(platform)
-  const { default: App } = await import('./App')
   const root = document.body.appendChild(document.createElement('div'))
   await act(async () => {
     ReactDOM.render(<App />, root)
