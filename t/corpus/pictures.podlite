@@ -1,0 +1,10 @@
+=begin pod
+=head1 Pictures
+
+=for picture :src<media/dot.png>
+A dot near the document
+
+=para
+An inline picture P<a small dot|media/dot.png> sits in the text.
+
+=end pod

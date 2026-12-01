@@ -1,0 +1,116 @@
+[package]
+name = "podlite"
+version = "0.0.0"
+edition = "2021"
+# not a crate of the registry: the third-party notices (about.toml) leave it out as private
+publish = false
+
+[lib]
+name = "podlite_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+serde_json = "1"
+
+[dependencies]
+# protocol-asset: the preview plays a local video through the asset protocol (plan D-83)
+tauri = { version = "=2.12.5", features = ["protocol-asset"] }
+tauri-plugin-opener = "=2.7.3"
+tauri-plugin-dialog = "=2.8.4"
+# one app at a time: a second launch hands its documents to the first (plan D-82); not in the store build
+tauri-plugin-single-instance = "=2.5.5"
+# updates of the direct-distribution release (plan D-85): only with the feature updater, so the development and store
+# builds carry no updater and need no feed or key
+tauri-plugin-updater = { version = "=2.14.1", optional = true }
+# WebDriver for the page checks of the Linux twins (plan D-87, fork Р1): only in a build asked with --features webdriver;
+# the development, release and store builds carry none
+tauri-plugin-webdriver = { version = "=0.2.4", optional = true }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+base64 = "0.22"
+notify = "=6.1.1"
+libc = "0.2"
+sha2 = "0.10"
+
+# the quit macOS asks for (Dock, logout) is held by a method added to the window library's app delegate (quit_hook.rs);
+# the same version the window library uses
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "=0.6.5"
+# the PDF export prints the page through NSPrintOperation of the WKWebView (plan D-84); the versions the window library uses
+objc2-foundation = { version = "=0.3.2", features = ["NSURL", "NSString", "NSDictionary", "NSGeometry"] }
+objc2-app-kit = { version = "=0.3.2", features = ["NSPrintInfo", "NSPrintOperation", "NSView", "NSResponder", "NSWindow"] }
+objc2-web-kit = { version = "=0.3.2", features = ["WKWebView", "objc2-app-kit"] }
+
+# the PDF export on Windows (PrintToPdf of WebView2) and Linux (PrintOperation of WebKitGTK); checked live with D-86, D-87
+[target.'cfg(target_os = "windows")'.dependencies]
+webview2-com = "=0.39.1"
+windows = "=0.62.2"
+# the name of a Windows share in a link, back from punycode; the version the url library already uses
+idna = "=1.1.0"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+webkit2gtk = "=2.0.2"
+gtk = "=0.18.2"
+# the X server's time for a window brought forward after the Open dialog (plan D-87, S05); the version wry already brings
+gdkx11 = "=0.18.2"
+
+[dev-dependencies]
+tempfile = "=3.27.0"
+
+[features]
+# Open DevTools in the Help menu, and the call behind it: on in the direct-distribution release, off in the store build
+# (macOS private API; plan D-81, D-93)
+devtools = ["tauri/devtools"]
+# the updater of the direct-distribution release (plan D-85): the release pipeline builds with it, nothing else does
+updater = ["dep:tauri-plugin-updater"]
+# the page reachable over WebDriver (port 4445 of the app itself) for the Linux twins of the closed kit (plan D-87)
+webdriver = ["dep:tauri-plugin-webdriver"]
+# control builds for the closed kit: the window built without its navigation guard, or without its new-window guard
+red-nav = []
+red-new-window = []
+# control build: the running app drops the documents a second launch hands it (plan D-87, H06)
+red-second-argv = []
+# control build: a window brought forward after the Open dialog takes tao's way, with the last user event's time (D-87, S05)
+red-show-stale = []
+# control build: the opener plugin without its page script, so a link with target=_blank reaches the shell (plan D-87, H03)
+bare-links = []
+# control builds for D-78: a save written in place, and a save taken for an outside change
+red-inplace = []
+red-selfwrite = []
+# control builds for D-79: the import mark is not written; the session is not written at quit; a slow background writer
+red-import-mark = []
+red-exit = []
+slow-writer = []
+# control build for D-79: changes are not handed to the background writer (only the last version at quit is written)
+red-background = []
+# control builds for the close and quit protocol (D-80): a window closes without a question; the app quits without
+# asking the windows; a window that said yes to a quit closes at once, before the others answered
+red-close = []
+red-quit-nowait = []
+red-barrier = []
+# control build for the menu (D-81): a window command goes to the window twice
+red-keys-double = []
+# control build for the Windows checks (D-86): a save writes an empty file
+red-save-empty = []
+# control build for D-86: the rename of a save is tried once, as before the retry for a reader that does not share delete
+red-noretry = []
+# control build for D-86: Restart to Update runs the installer at once, without asking the windows
+red-update-nowait = []
+# the Mac App Store build (D-93): no single-instance plugin
+store = []
+# control build for D-82: the start makes its empty window before the files that came, and sends them to new windows
+red-extra-window = []
+# control build for D-83: a dropped picture already in media/ is not found, so it is copied
+red-media-copy = []
+# the print window of the PDF export (D-84): the release shows it off screen without focus (the measurement of
+# 20.11.2026); these builds repeat that measurement with a hidden window or a visible one as in the probe
+print-hidden = []
+print-visible = []
+# control builds for D-84: Letter paper; white code background; the print without waiting for the page; the export's
+# folder not removed; the print window takes the focus while printing
+red-pdf-letter = []
+red-pdf-white-code = []
+red-pdf-noready = []
+red-export-temp = []
+red-print-steal = []

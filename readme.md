@@ -59,6 +59,7 @@ Drop an image from Finder onto the editor, or paste a clipboard image with Cmd+V
 ## Features
 
 ### Editor
+
 - smart list continuation on Enter with preserved type prefix (`[ ]`, `#`)
 - Tab / Shift+Tab to change nesting level
 - code folding for `=begin`/`=end` and `=head` sections (Ctrl+Shift+\[ / Ctrl+Shift+\])
@@ -68,6 +69,7 @@ Drop an image from Finder onto the editor, or paste a clipboard image with Cmd+V
 - text search (Cmd+F / Ctrl+F)
 
 ### Preview
+
 - live preview while you type
 - split view (Cmd+. / Ctrl+.)
 - full preview (Cmd+\\ / Ctrl+\\)
@@ -77,12 +79,14 @@ Drop an image from Finder onto the editor, or paste a clipboard image with Cmd+V
 - export to HTML and PDF
 
 ### Workspace
+
 - session restore: cursor position, scroll, folds, view mode
 - per-file view mode persistence (editor / split / preview)
 - auto-reload when file changes on disk — including atomic-write edits from IDEs and sync tools
 - import from Markdown
 
 ### Blocks and Extensions
+
 - `=markdown` — GitHub Flavored Markdown
 - `=Mermaid` — diagrams and charts
 - `=formula` — math formulas

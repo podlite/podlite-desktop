@@ -108,8 +108,8 @@ editing the workflow (Settings → Actions → Variables).
 This is a public repo, so GitHub-hosted runners are free and unlimited — the
 defaults need nothing set up.
 
-| Variable | Unset (default) | Self-hosted example |
-|----------|-----------------|---------------------|
+| Variable       | Unset (default) | Self-hosted example               |
+| -------------- | --------------- | --------------------------------- |
 | `MACOS_RUNNER` | `macos-latest`  | `["self-hosted","macOS","ARM64"]` |
 | `LINUX_RUNNER` | `ubuntu-latest` | `["self-hosted","Linux","X64"]`   |
 
@@ -118,17 +118,17 @@ defaults need nothing set up.
 Set in Settings → Secrets → Actions. macOS signing uses the same Apple account as
 the local build.
 
-| Secret | Purpose |
-|--------|---------|
-| `MAC_CERTS` | base64 of the Developer ID Application `.p12` |
-| `MAC_CERTS_PASSWORD` | password for that `.p12` |
-| `API_KEY` | App Store Connect API key (`.p8` contents), used for notarization |
-| `API_KEY_ID` | API key id |
-| `API_KEY_ISSUER_ID` | API key issuer id |
-| `MAS_CERTS` | base64 of the Mac App Store `.p12` — Apple Distribution plus 3rd Party Mac Developer Installer |
-| `MAS_CERTS_PASSWORD` | password for that `.p12` |
-| `MAS_PROVISION_PROFILE` | base64 of `podlite_mac_store.provisionprofile`; the file itself is kept out of the tree by `.gitignore`, so the run writes it from here |
-| `WINDOWS_CERTS`, `WINDOWS_CERTS_PASSWORD` | Windows code-signing cert — not wired in yet; Windows ships unsigned until a current cert is added |
+| Secret                                    | Purpose                                                                                                                                 |
+| ----------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
+| `MAC_CERTS`                               | base64 of the Developer ID Application `.p12`                                                                                           |
+| `MAC_CERTS_PASSWORD`                      | password for that `.p12`                                                                                                                |
+| `API_KEY`                                 | App Store Connect API key (`.p8` contents), used for notarization                                                                       |
+| `API_KEY_ID`                              | API key id                                                                                                                              |
+| `API_KEY_ISSUER_ID`                       | API key issuer id                                                                                                                       |
+| `MAS_CERTS`                               | base64 of the Mac App Store `.p12` — Apple Distribution plus 3rd Party Mac Developer Installer                                          |
+| `MAS_CERTS_PASSWORD`                      | password for that `.p12`                                                                                                                |
+| `MAS_PROVISION_PROFILE`                   | base64 of `podlite_mac_store.provisionprofile`; the file itself is kept out of the tree by `.gitignore`, so the run writes it from here |
+| `WINDOWS_CERTS`, `WINDOWS_CERTS_PASSWORD` | Windows code-signing cert — not wired in yet; Windows ships unsigned until a current cert is added                                      |
 
 The Mac App Store secrets are a different pair from `MAC_CERTS`: that one signs the
 direct download, these sign the store build. Both are needed, neither replaces the

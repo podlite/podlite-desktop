@@ -3,7 +3,6 @@ import { ConverterResult, EditorSessionState, HighlightedCode, SaveAssetCallback
 import { Editor2 } from '@podlite/editor-react'
 import { podlite as podlite_core } from 'podlite'
 import Podlite, { WrapElement } from '@podlite/to-jsx'
-const { ipcRenderer } = window.require('electron')
 import { useEffect, useState } from 'react'
 import {
   Rules,
@@ -31,23 +30,26 @@ import '@podlite/editor-react/lib/podlite-vars.css'
 import '@podlite/editor-react/lib/Editor.css'
 
 import * as ReactDOM from 'react-dom'
-import { htmlToPdfBuffer } from '../utils/export-pdf'
 import { waitDrawn } from '../utils/wait-drawn'
+import { editorLinkToOpen, interceptPreviewLinks } from '../links'
+import { DocumentSession, makeDocumentSession } from '../document-session'
+import { EditorSnapshot, makeSnapshotSender } from '../session-snapshot'
+import { windowTitle } from '../title'
+import { listenForShortcuts } from '../menu-keys'
+import { startMediaProbe } from '../media-probe'
+import { startVideoRetry } from '../video-retry'
+import { Dropped, giveAsDrop, passDrop } from '../native-drop'
+import { giveAsPaste, takeEmptyPaste } from '../native-paste'
+import { EditName, findFieldChanged, runEdit } from '../edit-commands'
+import { replaceVideos } from '../utils/pdf-video'
+import { outwardAddresses } from '../utils/outward'
+import { applyEdit, kept, Loaded } from '../utils/line-endings'
+import { EditorView, ViewUpdate } from '@codemirror/view'
+import { StateEffect } from '@codemirror/state'
+import { DiskChange, ShellListener } from '../../platform/types'
 import { ImageResolver, makeImageResolver } from '../utils/image-src'
-
-declare var vmd: any
-
-const getPathToOpen = (filepath, parentDocPath) => {
-  const isRemoteReg = new RegExp(/^(https?|ftp):/)
-  const isRemote = isRemoteReg.test(filepath)
-  if (isRemote) {
-    return { isRemote, path: filepath }
-  }
-  const path = require('path')
-  const docDirPath = path.dirname(parentDocPath)
-  const absolutePath = path.isAbsolute(filepath) ? filepath : path.normalize(path.join(docDirPath, filepath))
-  return { isRemote, path: `file://${absolutePath}` }
-}
+import { getPaths, getPlatform } from '../platform'
+import { IncludeStore, makeIncludeStore, pathToOpen, resolveFileLink, saveAsset as saveAssetFile } from '../documents'
 
 // a node may be a bare string, and not every block carries a location
 const lineOf = (node: PodNode): number | undefined =>
@@ -69,27 +71,20 @@ const wrapFunction: WrapElement = (node, children) => {
 
 const wrapFunctionNoLines: WrapElement = (_node, children) => <>{children}</>
 
-type IncludeReader = (path: string, baseDir?: string) => string | null
-type ExpandPaths = (pattern: string, baseDir?: string) => string[]
+// undefined: asked and not answered yet (the include waits); null: the file cannot be read
+type IncludeReader = (path: string, baseDir?: string) => string | null | undefined
+type ExpandPaths = (pattern: string, baseDir?: string) => string[] | undefined
 
-// a local picture is read by the main process into a data URL
-const readMedia = (path: string): Promise<string | null> => ipcRenderer.invoke('read-media-as-base64', path)
-
-// a file: address without / or ~ is relative to the document; ~ is the home directory
-const absoluteFileUrl = (url: string, filePath: string): string => {
-  if (!url.startsWith('file:')) return url
-  const target = url.replace('file:', '')
-  const path = require('path')
-  if (target.startsWith('~')) return `file://${path.join(require('os').homedir(), target.slice(1))}`
-  if (target.startsWith('/')) return url
-  return `file://${path.resolve(path.dirname(filePath), target)}`
-}
+// a local picture is read by the shell into a data URL
+// a control build of the acceptance kit reads another file of the same size instead (plan D-83, media-probe.ts)
+const readMedia = (path: string): Promise<string | null> =>
+  getPlatform().readMediaAsDataUrl(import.meta.env.VITE_PODLITE_RED === 'picture-swap' ? `${path}.swap` : path)
 
 const MARKDOWN_EXTENSIONS = ['.md', '.markdown', '.mkdn', '.mkd', '.mdown']
 
 const isMarkdownPath = (filePath: string): boolean =>
   MARKDOWN_EXTENSIONS.includes(
-    require('path')
+    getPaths()
       .extname(filePath || '')
       .toLowerCase(),
   )
@@ -159,7 +154,10 @@ export const onConvertSource = (
         }
         const target = linkTarget(node)
         const address = target === undefined ? undefined : sameDocTarget(target, ctx, ctx?.__anchors, node)
-        const href = address === undefined ? undefined : absoluteFileUrl(String(address), filePath)
+        const href =
+          address === undefined
+            ? undefined
+            : resolveFileLink(getPaths(), String(address), filePath, getPlatform().homeDir())
         // a title or a file name written on a link inside hidden content is hidden with it
         const conceal = (text: string) => (isCovered(node, ctx) ? maskText(text) : text)
         const { newContext, title, lang, download } = readLinkConfig(codeConfigWithDefaults(node, ctx))
@@ -211,7 +209,7 @@ export const onConvertSource = (
   // process ast tree by converting paths to absolute
   const rules = {
     ':image': node => {
-      const { path } = getPathToOpen(node.src, filePath)
+      const { path } = pathToOpen(getPaths(), node.src, filePath)
       return { ...node, src: path }
     },
   }
@@ -224,32 +222,47 @@ export const onConvertSource = (
   return {
     result: (
       <Podlite
+        // another document mounts its media anew: a mounted video would keep the address the old resolver revoked
+        key={filePath ?? ''}
         plugins={plugins}
         wrapElement={skipLineNumbers ? wrapFunctionNoLines : wrapFunction}
         tree={asAst}
         includeReader={includeReader}
-        includeBaseDir={filePath ? require('path').dirname(filePath) : undefined}
+        includeBaseDir={filePath ? getPaths().dirname(filePath) : undefined}
         expandPaths={expandPaths}
         imageSrc={images.imageSrc}
-        imageBaseDir={filePath ? require('path').dirname(filePath) : undefined}
+        imageBaseDir={filePath ? getPaths().dirname(filePath) : undefined}
       />
     ),
     errors: asAst.errors,
   }
 }
 
-const preparePDF = async (text: string, filePath: string) => {
-  const html = await prepareHTML(text, filePath)
-  const pdfBuf = await htmlToPdfBuffer(html, {
-    pdfOptions: {
-      landscape: false,
-      pageSize: 'A4',
-      printBackground: true,
-      printSelectionOnly: false,
-      marginsType: 0,
-    },
+// An export that fails after the user chose its place says so once, in the window, with the reason (plan D-84);
+// the log keeps it too. A cancelled dialog is not a failure.
+const exportFailed = async (target: string, error: unknown) => {
+  console.error(`Error exporting ${target}:`, error)
+  await getPlatform().showMessageBox({
+    type: 'error',
+    message: `Cannot export ${getPaths().basename(target)}`,
+    detail: String(error instanceof Error ? error.message : error),
+    buttons: ['OK'],
   })
-  return pdfBuf
+}
+
+// control builds of the acceptance kit (plan D-84): the HTML export loses its formula, or draws another one; (plan D-86)
+// its file: addresses lose the drive letter, as they did before plan D-101
+const exportSource = (text: string) =>
+  import.meta.env.VITE_PODLITE_RED === 'export-formula' ? text.replace(/^(=formula\n).*$/m, '$1x^2') : text
+const exportedHtml = (html: string) => {
+  if (import.meta.env.VITE_PODLITE_RED === 'export-file-url') return html.replace(/file:\/\/\/[A-Za-z]:\//g, 'file:///')
+  // the Linux control: a link's file: address loses its folder (plan D-87, S16)
+  if (import.meta.env.VITE_PODLITE_RED === 'export-file-folder')
+    return html.replace(/href="file:\/\/\/[^"]*\/([^"/]+)"/g, 'href="file:///$1"')
+  if (import.meta.env.VITE_PODLITE_RED !== 'export-html') return html
+  const doc = new DOMParser().parseFromString(html, 'text/html')
+  doc.querySelectorAll('.formula').forEach(formula => formula.remove())
+  return doc.documentElement.outerHTML
 }
 
 export const prepareHTML = (
@@ -265,22 +278,22 @@ export const prepareHTML = (
 ): Promise<string> => {
   // this export's own pictures: it waits only for what it asked for
   const images = makeImageResolver(read)
-  return new Promise(resolve => {
-    var newDiv = document.createElement('div')
+  return new Promise((resolve, reject) => {
+    const newDiv = document.createElement('div')
     newDiv.hidden = true
     document.body.appendChild(newDiv)
-    ReactDOM.render(
-      <React.StrictMode>
-        <div>{onConvertSource(text, filePath, true, undefined, undefined, images).result}</div>
-      </React.StrictMode>,
-      newDiv,
-      async () => {
-        // formulas, diagrams, highlighted code and pictures are drawn after this callback
-        const left = await wait(newDiv, { pending: images.pending })
-        if (left.length > 0) console.warn(`export: not drawn: ${left.join(', ')}`)
-        const rendered = newDiv.innerHTML
-        document.body.removeChild(newDiv)
-        const html = `<html>
+    // the hidden copy goes in every outcome; a failure reaches the export, which says so (plan D-84)
+    const remove = () => {
+      ReactDOM.unmountComponentAtNode(newDiv)
+      newDiv.remove()
+    }
+    const draw = async () => {
+      // formulas, diagrams, highlighted code and pictures are drawn after the render's callback
+      const left = await wait(newDiv, { pending: images.pending })
+      // not drawn in time is a warning, not a failure: the export goes on with what is there (D-102)
+      if (left.length > 0) console.warn(`export: not drawn: ${left.join(', ')}`)
+      const rendered = newDiv.innerHTML
+      const html = `<html>
         <head>
         <style>
         ${PODLITE_CSS}
@@ -322,19 +335,33 @@ export const prepareHTML = (
         <footer id="pageFooter">Made in <a href="https://github.com/podlite/podlite-desktop">podlite</a></footer>
         </body>
         </html>`
-        resolve(html)
-      },
-    )
+      return html
+    }
+    try {
+      ReactDOM.render(
+        <React.StrictMode>
+          <div>{onConvertSource(text, filePath, true, undefined, undefined, images).result}</div>
+        </React.StrictMode>,
+        newDiv,
+        () => {
+          draw().then(resolve, reject).finally(remove)
+        },
+      )
+    } catch (error) {
+      remove()
+      reject(error)
+    }
   })
 }
 
 const App = () => {
-  const textRef = React.useRef('')
+  // the file's text with its own line endings, and with LF as the editor holds it; edits are laid onto it as they happen
+  const keptRef = React.useRef(kept(''))
+  // the text last put in the window as a file's own
+  const loadedRef = React.useRef(kept(''))
   const [text, updateText] = useState('')
-  // Stable setter that updates ref immediately, defers state update
-  const updateTextFromEditor = React.useCallback((content: string) => {
-    textRef.current = content
-  }, [])
+  // the user's edits: each one counts, so a save can tell whether the text it sent is still the text in the window
+  const revisionRef = React.useRef(0)
   const [filePath, setFilePath] = useState('')
   const [fileType, setFileType] = useState<'podlite' | 'markdown'>('podlite')
   const [isPreviewMode, setPreviewMode] = useState(false)
@@ -349,10 +376,26 @@ const App = () => {
   const filePathRef = React.useRef('')
   const isPreviewModeRef = React.useRef(false)
   const isHalfPreviewModeRef = React.useRef(false)
-  isTextChangedRef.current = isTextChanged
-  filePathRef.current = filePath
+  // the refs of the mark and the path change at once with the state, as the session reads them right away
+  const setDirty = React.useCallback((dirty: boolean) => {
+    isTextChangedRef.current = dirty
+    setTextChanged(dirty)
+  }, [])
+  const setPath = React.useCallback((path: string) => {
+    filePathRef.current = path
+    setFilePath(path)
+  }, [])
   isPreviewModeRef.current = isPreviewMode
   isHalfPreviewModeRef.current = isHalfPreviewMode
+  // what the editor shows goes to the shell for the session, with the document it shows it for
+  const snapshotRef = React.useRef<ReturnType<typeof makeSnapshotSender>>()
+  if (!snapshotRef.current) snapshotRef.current = makeSnapshotSender(getPlatform())
+  const snapshots = snapshotRef.current
+  const currentSnapshot = (): EditorSnapshot => ({
+    ...editorStateRef.current,
+    isPreviewMode: isPreviewModeRef.current,
+    isHalfPreviewMode: isHalfPreviewModeRef.current,
+  })
   const setEditorState = React.useCallback(
     (state: EditorSessionState) => {
       editorStateRef.current = state
@@ -361,6 +404,7 @@ const App = () => {
         isPreviewMode,
         isHalfPreviewMode,
       }
+      snapshots.changed(currentSnapshot(), sessionRef.current?.generation() ?? 0)
     },
     [isPreviewMode, isHalfPreviewMode],
   )
@@ -377,33 +421,286 @@ const App = () => {
   }, [isTextChanged, filePath, isPreviewMode, isHalfPreviewMode])
 
   useEffect(() => {
-    const fileName = filePath ? vmd.path.parse(filePath)['name'] : filePath
-    vmd.setWindowTitle(`${fileName || '[new]'}${isTextChanged ? ' *' : ''}`)
+    // a control build of the closed kit drops the change mark (plan D-86: the title with its « *»)
+    const marked = import.meta.env.VITE_PODLITE_RED === 'title-mark' ? false : isTextChanged
+    getPlatform().setWindowTitle(windowTitle(getPaths(), filePath, marked))
   }, [isTextChanged, filePath])
 
+  // a change of the view mode is part of what the session keeps
+  const firstModes = React.useRef(true)
   useEffect(() => {
-    const handlerFileSaved = (_, { filePath }) => {
-      setTextChanged(false)
-      setFilePath(filePath)
+    if (firstModes.current) {
+      firstModes.current = false
+      return
     }
-    vmd.on('file-saved', handlerFileSaved)
+    snapshots.changed(currentSnapshot(), sessionRef.current?.generation() ?? 0)
+  }, [isPreviewMode, isHalfPreviewMode])
+
+  // The editor tells its state only after a quiet spell, which steady scrolling keeps putting off; the window reads
+  // the scroll itself, and the sender sends it at least once a second.
+  useEffect(() => {
+    const scroller = editorComponentRef.current?.editor?.current?.view?.scrollDOM as HTMLElement | undefined
+    if (!scroller) return
+    const onScroll = () => {
+      editorStateRef.current = { ...editorStateRef.current, scrollTop: scroller.scrollTop }
+      snapshots.changed(currentSnapshot(), sessionRef.current?.generation() ?? 0)
+    }
+    scroller.addEventListener('scroll', onScroll, { passive: true })
+    return () => scroller.removeEventListener('scroll', onScroll)
+  })
+
+  // A file's text goes in as the file's own, not as an edit: the window keeps the bytes as read, the editor gets the
+  // text with LF. The editor's view is changed directly, with the bytes on the transaction, and always, even when only
+  // the line endings differ; the value prop follows only the loads, never the typing, so its late copy of a load is the
+  // only thing the editor can lay over an edit, and applyEdit keeps that load's bytes then.
+  const applyText = React.useCallback(
+    (content: string, fromDisk: boolean) => {
+      const savedCursor = editorStateRef.current.cursorOffset ?? 0
+      const load = kept(content)
+      const shown = load.shown
+      keptRef.current = load
+      loadedRef.current = load
+      // the editor first: a render React does on the state below runs the value prop's sync, which must find the
+      // document already loaded
+      const view = editorComponentRef.current?.editor?.current?.view
+      if (view) {
+        const same = view.state.doc.toString() === shown
+        view.dispatch({
+          changes: same ? undefined : { from: 0, to: view.state.doc.length, insert: shown },
+          annotations: Loaded.of(content),
+        })
+      }
+      updateText(shown)
+      setDirty(false)
+      if (fromDisk && view) {
+        // the cursor stays where it was, as far as the new text reaches
+        requestAnimationFrame(() => {
+          view.dispatch({ selection: { anchor: Math.min(savedCursor, view.state.doc.length) } })
+          view.focus()
+        })
+      }
+    },
+    [setDirty],
+  )
+
+  const sessionRef = React.useRef<DocumentSession>()
+  if (!sessionRef.current) {
+    sessionRef.current = makeDocumentSession(getPlatform(), {
+      text: () => keptRef.current.source,
+      revision: () => revisionRef.current,
+      isDirty: () => isTextChangedRef.current,
+      filePath: () => filePathRef.current,
+      saved: (path, unchanged) => {
+        setPath(path)
+        if (unchanged) setDirty(false)
+      },
+      apply: (content, fromDisk) => applyText(content, fromDisk),
+    })
+  }
+  const session = sessionRef.current
+
+  // While the window decides about closing or quitting (the question and the save) it is frozen: no typing, no other
+  // document, no menu command, so the text saved is the text asked about
+  const frozenRef = React.useRef(false)
+  // The page is frozen too from its first render until the shell knows it listens (plan D-82): a close before that
+  // would not ask it. That freeze has its own reason; the quit and close events do not lift it, page_ready does.
+  const startingRef = React.useRef(true)
+  const showFrozen = () => document.body.toggleAttribute('inert', startingRef.current || frozenRef.current)
+  const freeze = (on: boolean) => {
+    frozenRef.current = on
+    showFrozen()
+    // documents the frozen window passed over are taken again
+    if (!on) getPlatform().retakeFiles()
+  }
+  // Unsaved text, asked about before the window closes or the app quits: Save lets it go only when this very text was
+  // saved; Cancel, a cancelled or failed save keep it
+  const decideUnsaved = async (): Promise<boolean> => {
+    if (!isTextChangedRef.current) return true
+    const { response } = await getPlatform().showMessageBox({
+      type: 'warning',
+      buttons: ['Save', 'Discard', 'Cancel'],
+      defaultId: 0,
+      cancelId: 2,
+      message: 'The current file has unsaved changes.',
+      detail: 'Do you want to save it before closing?',
+    })
+    if (response === 2) return false
+    if (response === 1) return true
+    snapshots.drop()
+    try {
+      const saved = await session.save(false)
+      return saved.status === 'saved' && !isTextChangedRef.current
+    } finally {
+      snapshots.resend(currentSnapshot(), session.generation())
+    }
+  }
+  const decide = async (): Promise<boolean> => {
+    freeze(true)
+    let ok = false
+    try {
+      ok = await decideUnsaved()
+    } catch (error) {
+      console.error('Error deciding about unsaved text:', error)
+    }
+    if (!ok) freeze(false)
+    return ok
+  }
+
+  // The shell asks before the window closes, and asks each window in turn before the app quits. A window that said
+  // yes to a quit stays frozen until the quit goes or stops; one busy deciding something else says no.
+  useEffect(() => {
+    const onClose = async (_, { request }) => {
+      if (frozenRef.current) return getPlatform().closeReady(request, false)
+      getPlatform().closeReady(request, await decide())
+    }
+    const onCloseBlocked = () => freeze(false)
+    const onQuit = async (_, { attempt }) => {
+      if (frozenRef.current) return getPlatform().quitReady(attempt, false, 'busy')
+      const ok = await decide()
+      getPlatform().quitReady(attempt, ok, ok ? undefined : 'not saved')
+    }
+    // the quit stopped, also while the window was deciding: it goes back to work
+    const onQuitBlocked = () => freeze(false)
+    getPlatform().on('close-requested', onClose)
+    getPlatform().on('close-blocked', onCloseBlocked)
+    getPlatform().on('quit-requested', onQuit)
+    getPlatform().on('quit-blocked', onQuitBlocked)
     return () => {
-      vmd.off('file-saved', handlerFileSaved)
+      getPlatform().off('close-requested', onClose)
+      getPlatform().off('close-blocked', onCloseBlocked)
+      getPlatform().off('quit-requested', onQuit)
+      getPlatform().off('quit-blocked', onQuitBlocked)
+    }
+  }, [])
+
+  // the editor's document object: a new one after any edit or reload (the bridges of drop and paste compare it)
+  const currentEditorDoc = () => {
+    const editor = document.querySelector('.cm-editor')
+    return editor ? EditorView.findFromDOM(editor as HTMLElement)?.state.doc : undefined
+  }
+  // files dropped on the window, passed on by the shell on Linux (plan D-87, R4): the editor under the point takes them
+  useEffect(() => {
+    const onDropped: ShellListener<Dropped> = (_event, dropped) => {
+      void passDrop(dropped, {
+        at: (x, y) => document.elementFromPoint(x, y),
+        editor: () => {
+          const editor = document.querySelector('.cm-editor')
+          return editor ? EditorView.findFromDOM(editor as HTMLElement) : null
+        },
+        read: path => getPlatform().readMediaAsDataUrl(path),
+        document: () => filePathRef.current,
+        version: () => currentEditorDoc(),
+        name: path => getPaths().basename(path),
+        give: giveAsDrop,
+      })
+    }
+    getPlatform().on('files-dropped', onDropped)
+    return () => getPlatform().off('files-dropped', onDropped)
+  }, [])
+
+  // where a picture pasted from the clipboard comes as an empty paste (Linux), the shell reads it (plan D-87, R4); the
+  // listener goes first (capture), before the editor's own
+  useEffect(() => {
+    const read = getPlatform().readClipboardImage
+    if (!read) return
+    const onPaste = (event: ClipboardEvent) => {
+      takeEmptyPaste(event, {
+        editor: () => {
+          const editor = document.querySelector('.cm-editor')
+          return editor ? EditorView.findFromDOM(editor as HTMLElement) : null
+        },
+        read,
+        document: () => filePathRef.current,
+        version: () => currentEditorDoc(),
+        give: giveAsPaste,
+      })
+    }
+    window.addEventListener('paste', onPaste, true)
+    return () => window.removeEventListener('paste', onPaste, true)
+  }, [])
+
+  // where videos play from memory (Linux), they preload metadata only, and one that fails is loaded again (plan D-87, R3)
+  useEffect(() => (getPlatform().loadVideo ? startVideoRetry() : undefined), [])
+
+  // the probe build of the acceptance kit writes what the preview's media do into the page (plan D-83)
+  useEffect(() => {
+    if (import.meta.env.VITE_PODLITE_MEDIA_PROBE) startMediaProbe(import.meta.env.VITE_PODLITE_RED)
+  }, [])
+
+  // A control build of the acceptance kit turns spell checking on in the editor's field, to show that the engine
+  // underlines once the field lets it (plan D-81); it also writes what the field says into the page, where the kit
+  // reads it. The app keeps the editor's own setting (off), as 0.9.0 did; turning it on is D-17.
+  const spellingOn = import.meta.env.VITE_PODLITE_SPELLING
+    ? (view: EditorView) => {
+        view.dispatch({ effects: StateEffect.appendConfig.of(EditorView.contentAttributes.of({ spellcheck: 'true' })) })
+        const told = document.body.appendChild(document.createElement('div'))
+        told.style.cssText = 'position:fixed;right:4px;bottom:4px;font-size:10px;opacity:.6'
+        told.textContent = `spellcheck=${view.contentDOM.getAttribute('spellcheck')}`
+      }
+    : undefined
+
+  // The menu's shortcuts, caught by the window itself on the systems where the menu does not get them (the shell says
+  // which); and Edit → Delete, which deletes the selection of the editor
+  useEffect(() => {
+    let stop = () => {}
+    let gone = false
+    getPlatform()
+      .keyCommands()
+      .then(({ on, commands }) => {
+        if (on && !gone) stop = listenForShortcuts(window, getPlatform(), commands, () => frozenRef.current)
+      })
+    const deleteSelection = () => {
+      if (frozenRef.current) return
+      const element = document.querySelector('.cm-editor')
+      const view = element && EditorView.findFromDOM(element as HTMLElement)
+      if (view && !view.state.selection.main.empty) view.dispatch(view.state.replaceSelection(''))
+    }
+    getPlatform().on('edit-delete', deleteSelection)
+    // Undo, Redo and Select All of the Linux Edit menu (edit-commands.ts)
+    const edits: [string, () => void][] = ([
+      ['edit-undo', 'undo'],
+      ['edit-redo', 'redo'],
+      ['edit-select-all', 'selectAll'],
+    ] as [string, EditName][]).map(([event, name]) => [
+      event,
+      () => {
+        if (frozenRef.current) return
+        runEdit(name, {
+          view: () => {
+            const element = document.querySelector('.cm-editor')
+            return element ? EditorView.findFromDOM(element as HTMLElement) : null
+          },
+          active: () => document.activeElement,
+          exec: command => document.execCommand(command),
+        })
+      },
+    ])
+    for (const [event, run] of edits) getPlatform().on(event, run)
+    const tellFindField = (event: Event) =>
+      findFieldChanged(event)?.dispatchEvent(new Event('change', { bubbles: true }))
+    document.addEventListener('input', tellFindField, true)
+    return () => {
+      document.removeEventListener('input', tellFindField, true)
+      gone = true
+      stop()
+      getPlatform().off('edit-delete', deleteSelection)
+      for (const [event, run] of edits) getPlatform().off(event, run)
     }
   }, [])
 
   // hot keys
   useEffect(() => {
+    // an untitled document is saved too: the shell asks where. Whatever the save ends with, the editor state goes to
+    // the shell anew, for the generation it ended with
     const saveFileAction = () => {
-      // Trigger save when there are unsaved edits OR when the document is
-      // untitled (no path yet). For an untitled doc the main-process save
-      // handler falls back to a Save-As dialog so the user can name it.
-      if (isTextChangedRef.current || !filePathRef.current) {
-        vmd.saveFile({ content: textRef.current, filePath: filePathRef.current })
-      }
+      if (frozenRef.current) return
+      snapshots.drop()
+      session.save(false).finally(() => snapshots.resend(currentSnapshot(), session.generation()))
     }
     const saveFileAsAction = () => {
-      vmd.saveFileAs({ content: textRef.current })
+      if (frozenRef.current) return
+      snapshots.drop()
+      session.save(true).finally(() => snapshots.resend(currentSnapshot(), session.generation()))
     }
     const togglePreviewMode = e => {
       Object.hasOwnProperty.call(e, 'preventDefault') && e.preventDefault()
@@ -417,63 +714,109 @@ const App = () => {
       setHalfPreviewMode(!isHalfPreviewModeRef.current)
     }
 
-    vmd.on('menu-file-save', saveFileAction)
-    vmd.on('menu-file-save-as', saveFileAsAction)
-    vmd.on('view-preview-toggle', togglePreviewMode)
-    vmd.on('view-halfpreview-toggle', toggleHalfPreviewMode)
+    getPlatform().on('menu-file-save', saveFileAction)
+    getPlatform().on('menu-file-save-as', saveFileAsAction)
+    getPlatform().on('view-preview-toggle', togglePreviewMode)
+    getPlatform().on('view-halfpreview-toggle', toggleHalfPreviewMode)
 
     return () => {
-      vmd.off('menu-file-save', saveFileAction)
-      vmd.off('menu-file-save-as', saveFileAsAction)
-      vmd.off('view-preview-toggle', togglePreviewMode)
-      vmd.off('view-halfpreview-toggle', toggleHalfPreviewMode)
+      getPlatform().off('menu-file-save', saveFileAction)
+      getPlatform().off('menu-file-save-as', saveFileAsAction)
+      getPlatform().off('view-preview-toggle', togglePreviewMode)
+      getPlatform().off('view-halfpreview-toggle', toggleHalfPreviewMode)
     }
   }, [])
 
   useEffect(() => {
     const exportToHtml = async (): Promise<void> => {
       const filePath = filePathRef.current
-      const fileName = filePath ? vmd.path.parse(filePath)['name'] : filePath
-      const { canceled, filePath: filePath1 } = await ipcRenderer.invoke('show-save-dialog', {
+      const fileName = filePath ? getPaths().stem(filePath) : filePath
+      const { canceled, filePath: filePath1 } = await getPlatform().showSaveDialog({
         defaultPath: `*/${fileName}.html`,
         buttonLabel: 'Export',
       })
-      if (!canceled && filePath1) {
-        const html = await prepareHTML(textRef.current, filePath)
-        vmd.fs.writeFileSync(filePath1, html)
+      if (canceled || !filePath1) return
+      try {
+        const html = exportedHtml(await prepareHTML(exportSource(keptRef.current.shown), filePath))
+        await getPlatform().writeTextFile(
+          filePath1,
+          outwardAddresses(html, getPaths(), filePath, getPlatform().homeDir()),
+        )
+      } catch (error) {
+        await exportFailed(filePath1, error)
       }
     }
-    vmd.on('exportHtml', exportToHtml)
-    return () => vmd.off('exportHtml', exportToHtml)
+    getPlatform().on('exportHtml', exportToHtml)
+    return () => getPlatform().off('exportHtml', exportToHtml)
   }, [])
 
   useEffect(() => {
     const exportPdf = async (): Promise<void> => {
       const filePath = filePathRef.current
-      const fileName = filePath ? vmd.path.parse(filePath)['name'] : filePath
-      const { canceled, filePath: filePath1 } = await ipcRenderer.invoke('show-save-dialog', {
+      const fileName = filePath ? getPaths().stem(filePath) : filePath
+      const { canceled, filePath: filePath1 } = await getPlatform().showSaveDialog({
         defaultPath: `*/${fileName}.pdf`,
         buttonLabel: 'Export',
       })
-      if (!canceled && filePath1) {
-        const html = await preparePDF(textRef.current, filePath)
-        vmd.fs.writeFileSync(filePath1, html)
+      if (canceled || !filePath1) return
+      try {
+        // the engine prints no frame of a video: on the PDF path it becomes a frame with its name
+        const html = await prepareHTML(keptRef.current.shown, filePath)
+        // the videos first: their names are read from the raw addresses
+        const page = outwardAddresses(
+          import.meta.env.VITE_PODLITE_RED === 'pdf-video' ? html : replaceVideos(html),
+          getPaths(),
+          filePath,
+          getPlatform().homeDir(),
+        )
+        // the shell prints the page and writes the file itself: a window closed meanwhile does not lose it
+        await getPlatform().exportPdf(page, filePath1)
+      } catch (error) {
+        await exportFailed(filePath1, error)
       }
     }
-    vmd.on('exportPdf', exportPdf)
-    return () => vmd.off('exportPdf', exportPdf)
+    getPlatform().on('exportPdf', exportPdf)
+    return () => getPlatform().off('exportPdf', exportPdf)
   }, [])
 
+  // A link clicked in the preview opens outside, and the window keeps its page. A control build of the
+  // acceptance kit leaves links to the shell's own guard, to show that guard works by itself.
+  useEffect(
+    () =>
+      import.meta.env.VITE_PODLITE_SHELL_LINKS
+        ? undefined
+        : interceptPreviewLinks(url =>
+            // a link the image plugin wrote itself is still relative to the document
+            getPlatform().openUrl(resolveFileLink(getPaths(), url, filePathRef.current, getPlatform().homeDir())),
+          ),
+    [],
+  )
+
+  // the offers this window has taken or turned down (plan D-82)
+  const answeredRef = React.useRef(new Set<number>())
+
   // desktop section - start
+  // A document offered by the shell (named at launch or chosen with Open). Unsaved text is asked about first; the
+  // new file goes in only when that text is saved or given up, never on a failed or cancelled save.
   useEffect(() => {
     const handlerContent = async (
       _,
-      { content, filePath: newFilePath, fileType: newFileType, editorState: savedEditorState, openInPreview },
+      { content, filePath: newFilePath, fileType: newFileType, editorState: savedEditorState, openInPreview, offerId },
     ) => {
+      // an offer the window does not take is given back, so the file is free for another window
+      const decline = () => offerId !== undefined && getPlatform().documentDeclined(offerId)
+      // a frozen window (starting, or deciding about closing or quitting) passes an offer over without an answer: it
+      // stays with the shell and is taken again once the window thaws (plan D-82)
+      if (startingRef.current || frozenRef.current) return
+      // the shell gives an offer at every take until the window answers it: the window answers it once
+      if (offerId !== undefined) {
+        if (answeredRef.current.has(offerId)) return
+        answeredRef.current.add(offerId)
+      }
       try {
-        // Check if current file has unsaved changes
-        if (isTextChanged) {
-          const confirmResult = await ipcRenderer.invoke('show-message-box', {
+        if (newFilePath && newFilePath === filePathRef.current) return decline()
+        if (isTextChangedRef.current) {
+          const { response } = await getPlatform().showMessageBox({
             type: 'warning',
             buttons: ['Save', 'Discard', 'Cancel'],
             defaultId: 0,
@@ -481,374 +824,223 @@ const App = () => {
             message: 'The current file has unsaved changes.',
             detail: 'Do you want to save it before opening the new file?',
           })
-
-          if (confirmResult.response === 2) {
-            // Cancel
-            return
-          } else if (confirmResult.response === 0) {
-            // Save current file first
-            await new Promise(resolve => {
-              const saveHandler = () => {
-                vmd.off('file-saved', saveHandler)
-                resolve(true)
-              }
-              vmd.on('file-saved', saveHandler)
-              vmd.saveFile({ content: textRef.current, filePath })
-            })
+          if (response === 2) return decline()
+          if (response === 0) {
+            const saved = await session.save(false)
+            if (saved.status !== 'saved' || isTextChangedRef.current) return decline()
           }
-          // If response === 1 (Discard), continue without saving
         }
+        snapshots.drop()
+        await session.take(offerId, () => {
+          // the editor state of the new document is the one it comes with, not the one of the document before it
+          editorStateRef.current = savedEditorState || {}
+          setPath(newFilePath)
+          setFileType(newFileType || 'podlite')
+          applyText(content, false)
 
-        setFilePath(newFilePath)
-        setFileType(newFileType || 'podlite')
-        textRef.current = content
-        updateText(content)
-        setTextChanged(false)
+          // Reset view mode before applying new state
+          setPreviewMode(false)
+          setHalfPreviewMode(false)
 
-        // Reset view mode before applying new state
-        setPreviewMode(false)
-        setHalfPreviewMode(false)
-
-        // Restore view mode: per-file saved → openInPreview setting → editor
-        if (savedEditorState && (savedEditorState.isPreviewMode || savedEditorState.isHalfPreviewMode)) {
-          if (savedEditorState.isPreviewMode) setPreviewMode(true)
-          if (savedEditorState.isHalfPreviewMode) setHalfPreviewMode(true)
-        } else if (openInPreview && newFilePath) {
-          setPreviewMode(true)
-        }
-        setInitialEditorState(savedEditorState || {})
+          // The view mode the window had, when it was kept (a kept false counts too); else the setting «Open Files
+          // in Preview»
+          const kept = (key: string) => !!savedEditorState && key in savedEditorState
+          if (kept('isPreviewMode') || kept('isHalfPreviewMode')) {
+            if (savedEditorState.isPreviewMode) setPreviewMode(true)
+            if (savedEditorState.isHalfPreviewMode) setHalfPreviewMode(true)
+          } else if (openInPreview && newFilePath) {
+            setPreviewMode(true)
+          }
+          setInitialEditorState(savedEditorState || {})
+        })
       } catch (error) {
+        // the window keeps its text: nothing is loaded over it on a failure
         console.error('Error in handlerContent:', error)
-        // Fallback: load the new file anyway
-        setFilePath(newFilePath)
-        setFileType(newFileType || 'podlite')
-        textRef.current = content
-        updateText(content)
-        setTextChanged(false)
+        decline()
+      } finally {
+        snapshots.resend(currentSnapshot(), session.generation())
       }
     }
-    vmd.on('file', handlerContent)
+    getPlatform().on('file', handlerContent)
     return () => {
-      vmd.off('file', handlerContent)
+      getPlatform().off('file', handlerContent)
     }
-  }, [isTextChanged, filePath])
+  }, [])
 
-  // Handle external file changes (file watcher in main process)
+  // the open document changed on disk: the session takes it, asks when there is unsaved text
   useEffect(() => {
-    const handleFileChangedOnDisk = (_, { content }) => {
-      // Save cursor position before replacing text
-      const savedCursor = editorStateRef.current.cursorOffset ?? 0
-
-      textRef.current = content
-      updateText(content)
-      setTextChanged(false)
-
-      // Restore cursor position and focus after React re-render + CodeMirror update
-      requestAnimationFrame(() => {
-        const view = editorComponentRef.current?.editor?.current?.view
-        if (view) {
-          const maxPos = view.state.doc.length
-          const clampedPos = Math.min(savedCursor, maxPos)
-          view.dispatch({ selection: { anchor: clampedPos } })
-          view.focus()
-        }
-      })
+    const handleFileChangedOnDisk = (_, change: DiskChange) => {
+      session.diskChanged(change)
     }
-    vmd.on('file-changed-on-disk', handleFileChangedOnDisk)
+    getPlatform().on('file-changed-on-disk', handleFileChangedOnDisk)
     return () => {
-      vmd.off('file-changed-on-disk', handleFileChangedOnDisk)
+      getPlatform().off('file-changed-on-disk', handleFileChangedOnDisk)
     }
   }, [])
 
-  // Cache for resolved =include sources, keyed by absolute path. Each entry
-  // stores the source text and the mtime observed when read. On every
-  // resolution we stat the file: if mtime is unchanged we serve from cache,
-  // otherwise we re-read. fs.statSync is fast enough for per-render checks
-  // and saves the larger cost of re-parsing the included document.
-  const includeCacheRef = React.useRef<Map<string, { source: string; mtime: number }>>(new Map())
-  // Cache for glob expansion results, keyed by `baseDir|pattern`. Walking
-  // the filesystem is the slowest step in =include resolution; the same
-  // glob is otherwise re-evaluated on every preview re-render (parent
-  // state changes, scroll, etc.), which stalls the initial load. Cache
-  // is cleared on file open and on watcher events so newly created or
-  // deleted files are picked up.
-  const expandCacheRef = React.useRef<Map<string, string[]>>(new Map())
-  const [includeChangeVersion, setIncludeChangeVersion] = useState(0)
-
-  // Clear caches whenever the active file changes. Stale entries from a
-  // previous document should not bleed into the new one.
+  // What the preview knows of included files; it asks the shell and draws again when an answer or a change on
+  // disk comes. Made on the first render, which touches nothing; it hears the shell from the effect below.
+  const [includeVersion, setIncludeVersion] = useState(0)
+  const includeStoreRef = React.useRef<IncludeStore>()
+  if (!includeStoreRef.current) {
+    includeStoreRef.current = makeIncludeStore(getPaths(), getPlatform(), () => setIncludeVersion(v => v + 1))
+  }
+  const includeStore = includeStoreRef.current
   React.useEffect(() => {
-    includeCacheRef.current.clear()
-    expandCacheRef.current.clear()
-  }, [filePath])
+    includeStore.connect()
+    return () => includeStore.disconnect()
+  }, [includeStore])
 
-  // Listen for filesystem changes to files referenced by =include. The
-  // main process emits this event from the recursive directory watcher
-  // around the active document.
-  //
-  // Only Podlite-shaped files (`.podlite`, `.pod6`, `.md`) can become
-  // include targets, so non-text changes don't trigger preview rerenders.
-  // We invalidate the matching cache entry (defensive: any path whose
-  // resolved absolute form equals the event's absPath) and always bump
-  // the version when an applicable file changes — `includeReader` then
-  // re-stat's during the render and serves the cached source if mtime
-  // is unchanged, so the cost of a forced re-render is one stat per
-  // active include.
-  React.useEffect(() => {
-    const path = require('path')
-    const handler = (_evt: unknown, payload: { absPath?: string } | undefined) => {
-      const absPath = payload?.absPath
-      if (!absPath) return
-      const ext = path.extname(absPath).toLowerCase()
-      if (!['.podlite', '.pod6', '.md', '.markdown'].includes(ext)) return
-      const target = path.resolve(absPath)
-      for (const k of Array.from(includeCacheRef.current.keys())) {
-        if (path.resolve(k) === target) includeCacheRef.current.delete(k)
-      }
-      // The expansion cache holds lists of files that match a glob; a
-      // newly created or deleted file changes those lists, so flush it.
-      expandCacheRef.current.clear()
-      // Bump the version unconditionally: a file that previously had no
-      // cache entry (e.g. a brand-new file matching a glob pattern) won't
-      // be picked up unless we re-render. The mtime check inside
-      // includeReader keeps the cost of forced re-renders to one stat
-      // per active include.
-      setIncludeChangeVersion(v => v + 1)
-    }
-    vmd.on('include-target-changed', handler)
-    return () => {
-      vmd.off('include-target-changed', handler)
-    }
-  }, [])
-
-  const includeReader: IncludeReader = React.useCallback((targetPath, baseDir) => {
-    try {
-      const path = require('path')
-      const fs = require('fs')
-      const absPath = path.isAbsolute(targetPath) ? targetPath : path.resolve(baseDir ?? '.', targetPath)
-      const stat = fs.statSync(absPath)
-      const mtime = stat.mtimeMs
-      const cached = includeCacheRef.current.get(absPath)
-      if (cached && cached.mtime === mtime) return cached.source
-      const source = fs.readFileSync(absPath, 'utf8')
-      includeCacheRef.current.set(absPath, { source, mtime })
-      return source
-    } catch {
-      return null
-    }
-  }, [])
-
-  const expandPaths: ExpandPaths = React.useCallback((pattern, baseDir) => {
-    const cacheKey = `${baseDir ?? ''}|${pattern}`
-    const cached = expandCacheRef.current.get(cacheKey)
-    if (cached) return cached
-    try {
-      const path = require('path')
-      const fs = require('fs')
-      const absRoot = path.isAbsolute(pattern) ? path.parse(pattern).root : path.resolve(baseDir ?? '.')
-
-      // Convert a glob to a RegExp anchored to a normalised forward-slash path.
-      //   **/   →  (?:.*/)?     zero or more directory segments
-      //   **    →  .*           any chars including /
-      //   *     →  [^/]*        any chars within a segment
-      //   ?     →  [^/]         single char within a segment
-      const globToRe = (g: string): RegExp => {
-        let re = ''
-        let i = 0
-        while (i < g.length) {
-          const c = g[i]
-          const next = g[i + 1]
-          if (c === '*' && next === '*' && g[i + 2] === '/') {
-            re += '(?:.*/)?'
-            i += 3
-          } else if (c === '*' && next === '*') {
-            re += '.*'
-            i += 2
-          } else if (c === '*') {
-            re += '[^/]*'
-            i += 1
-          } else if (c === '?') {
-            re += '[^/]'
-            i += 1
-          } else if (/[\\^$.()+|{}[\]]/.test(c)) {
-            re += '\\' + c
-            i += 1
-          } else {
-            re += c
-            i += 1
-          }
-        }
-        return new RegExp(`^${re}$`)
-      }
-
-      const normalize = (p: string) => p.replace(/\\/g, '/').replace(/^\.\//, '')
-      const targetGlob = path.isAbsolute(pattern)
-        ? normalize(pattern)
-        : normalize(path.resolve(baseDir ?? '.', pattern)).replace(normalize(absRoot) + '/', '')
-      const rx = globToRe(targetGlob)
-
-      // Walk only the smallest subtree that could possibly match — the
-      // segments preceding the first glob character. For
-      // `00-DayByDay/2026/04/*.podlite` this is `00-DayByDay/2026/04/`,
-      // which avoids descending into thousands of unrelated files in a
-      // large knowledge base.
-      const segments = targetGlob.split('/')
-      let fixedDepth = 0
-      for (let i = 0; i < segments.length - 1; i++) {
-        if (/[*?[]/.test(segments[i])) break
-        fixedDepth++
-      }
-      const fixedPrefix = segments.slice(0, fixedDepth).join('/')
-      const walkRoot = fixedPrefix ? path.join(absRoot, fixedPrefix) : absRoot
-
-      const matches: string[] = []
-      const walk = (dir: string) => {
-        let entries: any[]
-        try {
-          entries = fs.readdirSync(dir, { withFileTypes: true })
-        } catch {
-          return
-        }
-        for (const entry of entries) {
-          if (entry.name.startsWith('.')) continue
-          const full = path.join(dir, entry.name)
-          if (entry.isDirectory()) {
-            walk(full)
-          } else if (entry.isFile()) {
-            const rel = normalize(path.relative(absRoot, full))
-            if (rx.test(rel)) matches.push(full)
-          }
-        }
-      }
-      walk(walkRoot)
-      expandCacheRef.current.set(cacheKey, matches)
-      return matches
-    } catch {
-      return []
-    }
-  }, [])
+  const includeReader: IncludeReader = React.useMemo(() => (path, baseDir) => includeStore.read(path, baseDir), [
+    includeStore,
+  ])
+  const expandPaths: ExpandPaths = React.useMemo(() => (pattern, baseDir) => includeStore.expand(pattern, baseDir), [
+    includeStore,
+  ])
 
   // one resolver per document: the pictures keep their resolver between edits, so they are not read
   // again and do not blink on every key
-  const previewImages = React.useMemo(() => makeImageResolver(readMedia), [filePath])
-  const onConvertSourceComponent = (text: string) => {
-    return onConvertSource(text, filePath, false, includeReader, expandPaths, previewImages)
-  }
+  // on Linux its videos are read into Blobs (plan D-87, R3); a control build of the acceptance kit keeps the asset
+  // address instead, as before the fix
+  const previewImages = React.useMemo(
+    () =>
+      makeImageResolver(
+        readMedia,
+        src => getPlatform().mediaUrl(src),
+        import.meta.env.VITE_PODLITE_RED === 'video-asset' ? undefined : getPlatform().loadVideo,
+      ),
+    [filePath],
+  )
+  // the resolver of the document left behind stops its reads and revokes its video addresses
+  useEffect(() => () => previewImages.dispose(), [previewImages])
+  // a new converter after every include answer: the editor draws the preview again when its converter changes
+  const onConvertSourceComponent = React.useCallback(
+    (text: string) => {
+      includeStore.useDocument(filePath)
+      return onConvertSource(text, filePath, false, includeReader, expandPaths, previewImages)
+    },
+    [filePath, includeStore, includeReader, expandPaths, previewImages, includeVersion],
+  )
 
-  const saveAsset: SaveAssetCallback = React.useCallback(async (file, source) => {
-    const currentPath = filePathRef.current
-    if (!currentPath) {
-      await vmd.showMessageBox({
-        type: 'info',
-        message: 'Save the file first',
-        detail:
-          'Images are stored in a "media/" folder next to your document. Save this file to a location, then paste or drop the image again.',
-        buttons: ['OK'],
-      })
-      return null
+  // Last of the effects, after every subscription above was made: once they are confirmed the shell is told the page
+  // listens (plan D-82); until it answers the page stays frozen, then it thaws and takes its documents. A failed try
+  // is made again after 1, 2 and 4 seconds; after that the window says it cannot work and stays frozen, as the shell
+  // would let it close without asking about its text.
+  useEffect(() => {
+    startingRef.current = true
+    showFrozen()
+    let gone = false
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const tryReady = (failures: number) =>
+      getPlatform()
+        .pageReady()
+        .then(
+          () => {
+            if (gone) return
+            startingRef.current = false
+            showFrozen()
+          },
+          error => {
+            if (gone) return
+            console.error('The window could not tell the shell it listens:', error)
+            if (failures < 3) {
+              timer = setTimeout(() => tryReady(failures + 1), 1000 * 2 ** failures)
+              return
+            }
+            getPlatform()
+              .showMessageBox({
+                type: 'error',
+                message: 'This window cannot work',
+                detail: 'It could not connect to the app. Close it and open the document again.',
+              })
+              .catch(() => {})
+          },
+        )
+    tryReady(0)
+    return () => {
+      gone = true
+      clearTimeout(timer)
     }
-    const path = vmd.path
-    const fs = vmd.fs
-    const mediaDir = path.join(path.dirname(currentPath), 'media')
-
-    // If a dropped file already lives inside this document's media/ folder,
-    // just reference it in place — don't copy or rename. Electron 32+ removed
-    // the legacy `File.path` property; use webUtils.getPathForFile() instead.
-    if (source === 'drop') {
-      const existingPath = vmd.getPathForFile ? vmd.getPathForFile(file) : (file as { path?: string }).path
-      if (existingPath) {
-        const resolved = path.resolve(existingPath)
-        const absMediaDir = path.resolve(mediaDir)
-        const prefix = absMediaDir + path.sep
-        if (resolved === absMediaDir || resolved.startsWith(prefix)) {
-          return path.join('media', path.relative(absMediaDir, resolved))
-        }
-      }
-    }
-
-    fs.mkdirSync(mediaDir, { recursive: true })
-
-    const mimeToExt: Record<string, string> = {
-      'image/png': 'png',
-      'image/jpeg': 'jpg',
-      'image/gif': 'gif',
-      'image/webp': 'webp',
-      'image/svg+xml': 'svg',
-    }
-
-    let filename: string
-    if (source === 'paste') {
-      const now = new Date()
-      const pad = (n: number) => String(n).padStart(2, '0')
-      const stamp =
-        `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}` +
-        `-${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`
-      const ext = mimeToExt[file.type] || 'png'
-      filename = `${stamp}-screenshot.${ext}`
-    } else {
-      const baseName = file.name || 'image'
-      const dot = baseName.lastIndexOf('.')
-      const stem = dot > 0 ? baseName.slice(0, dot) : baseName
-      const ext = dot > 0 ? baseName.slice(dot + 1) : mimeToExt[file.type] || 'bin'
-      let candidate = `${stem}.${ext}`
-      let n = 2
-      while (fs.existsSync(path.join(mediaDir, candidate))) {
-        candidate = `${stem}-${n}.${ext}`
-        n++
-      }
-      filename = candidate
-    }
-
-    const fullPath = path.join(mediaDir, filename)
-    const buffer = Buffer.from(await file.arrayBuffer())
-    fs.writeFileSync(fullPath, buffer)
-    return path.join('media', filename)
   }, [])
 
+  const saveAsset: SaveAssetCallback = React.useCallback(
+    (file, source) => saveAssetFile(getPaths(), getPlatform(), file, source, filePathRef.current, new Date()),
+    [],
+  )
+
+  // a control build of the closed kit (plan D-87): a second title bar drawn by the interface over the window's own; fixed
+  // above the editor, which otherwise covers it (28.11: in flow it was in the accessibility tree only, not on the screen)
+  const doubleTitle =
+    import.meta.env.VITE_PODLITE_RED === 'double-title' ? (
+      <div
+        role="heading"
+        aria-level={1}
+        style={{
+          position: 'fixed',
+          top: 0,
+          left: 0,
+          right: 0,
+          zIndex: 1000,
+          height: 28,
+          padding: '6px 12px',
+          boxSizing: 'border-box',
+          font: '13px sans-serif',
+          textAlign: 'center',
+          background: '#dedede',
+          borderBottom: '1px solid #b0b0b0',
+        }}
+      >
+        {windowTitle(getPaths(), filePath, isTextChanged)}
+      </div>
+    ) : null
   return (
-    <Editor2
-      ref={editorComponentRef}
-      language={fileType}
-      onChange={(content: string) => {
-        updateTextFromEditor(content)
-        if (!isTextChanged) setTextChanged(true)
-      }}
-      onOpenLink={(url: string) => {
-        console.log(url)
-
-        let processedUrl = url
-        // If URL contains |, use all text after |
-        if (url.includes('|')) {
-          processedUrl = url.split('|').slice(1).join('|').trim()
-        }
-
-        // Handle file scheme with relative paths
-        if (processedUrl?.startsWith('file:')) {
-          const filePathOpen = processedUrl.replace('file:', '')
-
-          // Filenames that don't begin with / or ~ are relative to current document's location
-          if (!filePathOpen.startsWith('/') && !filePathOpen.startsWith('~')) {
-            // Get directory from global filepath variable
-            const path = require('path')
-            const currentDocDir = path.dirname(filePath)
-
-            // Convert relative path to absolute
-            const absolutePath = path.resolve(currentDocDir, filePathOpen)
-            processedUrl = `file://${absolutePath}`
+    <>
+      {doubleTitle}
+      <Editor2
+        ref={editorComponentRef}
+        onCreateEditor={spellingOn}
+        language={fileType}
+        onUpdate={(update: ViewUpdate) => {
+          // in the editor's transaction itself, transaction by transaction: a load sets the bytes, anything else that
+          // changes the document is an edit; the refs first, then React
+          let edited = false
+          for (const tr of update.transactions) {
+            const loaded = tr.annotation(Loaded)
+            if (loaded !== undefined) {
+              const load = loaded === loadedRef.current.source ? loadedRef.current : kept(loaded)
+              keptRef.current = load
+              loadedRef.current = load
+              continue
+            }
+            if (!tr.docChanged) continue
+            const { error, ...next } = applyEdit(
+              keptRef.current,
+              loadedRef.current,
+              tr.startState.doc,
+              tr.changes,
+              tr.newDoc,
+            )
+            if (error) console.error(`Line endings: ${error}; the text is kept with LF line endings`)
+            keptRef.current = next
+            revisionRef.current++
+            edited = true
           }
+          if (edited && !isTextChangedRef.current) setDirty(true)
+        }}
+        onOpenLink={(url: string) =>
+          getPlatform().openUrl(editorLinkToOpen(getPaths(), url, filePath, getPlatform().homeDir()))
         }
-        vmd.onOpenUrl(processedUrl)
-      }}
-      makePreviewComponent={onConvertSourceComponent}
-      value={text}
-      enablePreview={isPreviewMode || isHalfPreviewMode}
-      previewWidth={isPreviewMode || isHalfPreviewMode ? (isHalfPreviewMode ? '50%' : '100%') : '0%'}
-      readOnly={false}
-      isFullscreen={true}
-      initialEditorState={initialEditorState}
-      onEditorStateChange={setEditorState}
-      onSaveAsset={saveAsset}
-    />
+        makePreviewComponent={onConvertSourceComponent}
+        value={text}
+        enablePreview={isPreviewMode || isHalfPreviewMode}
+        previewWidth={isPreviewMode || isHalfPreviewMode ? (isHalfPreviewMode ? '50%' : '100%') : '0%'}
+        readOnly={false}
+        isFullscreen={true}
+        initialEditorState={initialEditorState}
+        onEditorStateChange={setEditorState}
+        onSaveAsset={saveAsset}
+      />
+    </>
   )
 }
 export default App

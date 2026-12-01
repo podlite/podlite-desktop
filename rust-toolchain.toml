@@ -1,0 +1,5 @@
+# the Rust the shell is built and checked with, here and in CI (plan D-35)
+[toolchain]
+channel = "1.99.1"
+components = ["clippy", "rustfmt"]
+profile = "minimal"

@@ -1,0 +1,17 @@
+=begin pod
+=head1 Markdown inside
+
+=begin markdown
+## A markdown heading
+
+Some *emphasis* and a list:
+
+- one
+- two
+
+```raku
+say 'fenced';
+```
+=end markdown
+
+=end pod

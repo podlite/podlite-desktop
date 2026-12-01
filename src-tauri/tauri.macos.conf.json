@@ -1,0 +1,12 @@
+{
+  "build": {
+    "beforeBundleCommand": "src-tauri/icons/make-tahoe-icon.sh"
+  },
+  "bundle": {
+    "macOS": {
+      "files": {
+        "Resources/Assets.car": "icons/build/Assets.car"
+      }
+    }
+  }
+}

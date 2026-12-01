@@ -1,0 +1,14 @@
+=begin pod
+=alias PRODUCT Podlite Desktop
+=alias c =code say 1;
+
+=head1 Aliases
+
+=para
+The name A<PRODUCT> comes from an alias.
+
+=begin DESCRIPTION
+A<c>
+=end DESCRIPTION
+
+=end pod
