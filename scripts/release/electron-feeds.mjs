@@ -4,11 +4,41 @@
 //
 //   electron-feeds.mjs --version 0.10.0 --out-dir <dir> [--date 2026-12-01T00:00:00.000Z] \
 //     mac=podlite-0.10.0-universal-mac.zip linux=podlite_0.10.0_amd64.AppImage
-import { readFileSync, writeFileSync } from 'node:fs'
+//
+// Two checks, each printing what is wrong and ending with 1 when anything is:
+//   electron-feeds.mjs legacy --dir <dir>     latest.yml and the installer it names in <dir> are the 0.9.0 release's
+//   electron-feeds.mjs check --version 0.10.0 --dir <dir> --assets <file>
+//                                             the feeds of a release read back: <file> lists the names of its files, one
+//                                             a line; <dir> holds the feeds and the files they name, downloaded from it
+import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { makeFeeds } from './electron-feeds-lib.mjs'
+import { legacyProblems, makeFeeds, releaseProblems } from './electron-feeds-lib.mjs'
+
+function check(argv) {
+  const [command, ...rest] = argv
+  const opts = {}
+  for (let i = 0; i < rest.length; i += 2) {
+    if (!rest[i].startsWith('--')) throw new Error(`not an option: ${rest[i]}`)
+    opts[rest[i].slice(2)] = rest[i + 1]
+  }
+  const need = command === 'check' ? ['version', 'dir', 'assets'] : ['dir']
+  for (const n of need) if (!opts[n]) throw new Error(`--${n} is needed`)
+  const read = name => (existsSync(join(opts.dir, name)) ? readFileSync(join(opts.dir, name)) : null)
+  const problems =
+    command === 'check'
+      ? releaseProblems({
+          version: opts.version,
+          assets: readFileSync(opts.assets, 'utf8').split('\n').filter(Boolean),
+          read,
+        })
+      : legacyProblems(read)
+  for (const p of problems) console.error(`electron-feeds ${command}: ${p}`)
+  if (problems.length) process.exit(1)
+  console.log(`electron-feeds ${command}: fit`)
+}
 
 function main(argv) {
+  if (argv[0] === 'check' || argv[0] === 'legacy') return check(argv)
   const opts = {}
   const packages = []
   for (let i = 0; i < argv.length; i++) {
