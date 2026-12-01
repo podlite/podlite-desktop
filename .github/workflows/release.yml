@@ -6,6 +6,10 @@ name: Release
 #
 # Everything lands in a draft. Publishing is a manual step, so nothing reaches users until the build has been checked:
 # while the release is a draft its feeds are unreachable.
+# A run started by hand makes a draft with no tag that points at the default branch: the tag is created when it is
+# published, with --target naming the built commit (the summary prints the command). prepare cannot pass --target
+# itself: while the branch changes workflow files against the default branch, the run's token may not create a release
+# on it.
 #
 # Jobs: prepare checks the version and opens the draft; one job per system builds the direct-download packages with the
 # updater (macOS universal, signed and notarized; Windows NSIS for x64, unsigned; Linux AppImage for x64, started once
@@ -82,6 +86,10 @@ jobs:
 
       - name: Configuration
         run: node scripts/release/effective-config.mjs stable macos --config src-tauri/tauri.release.conf.json
+
+      # the interface Tauri bundles (frontendDist ../dist): dist is not in Git, so a fresh checkout has none
+      - name: Interface
+        run: yarn build
 
       - name: Write the notarization key
         env:
@@ -166,6 +174,9 @@ jobs:
       - name: Configuration
         run: node scripts/release/effective-config.mjs stable windows --config src-tauri/tauri.release.conf.json
 
+      - name: Interface
+        run: yarn build
+
       # unsigned: no code signing certificate for Windows; the updater checks its own signature
       - name: Build
         env:
@@ -198,6 +209,8 @@ jobs:
           node-version-file: .nvmrc
       - run: corepack enable
       - run: yarn install --immutable
+      - name: Interface
+        run: yarn build
       - name: Build the store program
         shell: bash
         run: |
@@ -237,6 +250,9 @@ jobs:
 
       - name: Configuration
         run: node scripts/release/effective-config.mjs stable linux --config src-tauri/tauri.release.conf.json
+
+      - name: Interface
+        run: yarn build
 
       - name: Build
         env:
@@ -326,13 +342,20 @@ jobs:
             echo "While it stays a draft its feeds are not reachable, so installed apps see nothing. Check the assets and"
             echo "install the build first."
             echo
+            echo "Built from $GITHUB_SHA. A draft made by hand has no tag yet and points at the default branch: publish"
+            echo "it with --target $GITHUB_SHA, so the tag is created on this commit, and with your own token (gh), which"
+            echo "may modify workflows; the token of this run may not. A tag $TAG that already exists wins over --target:"
+            echo "check it first (git ls-remote --tags origin $TAG)."
+            echo
+            PUBLISH="gh release edit $TAG -R $GITHUB_REPOSITORY --target $GITHUB_SHA --draft=false"
             if echo "$ASSETS" | grep -qx latest-mac.yml && echo "$ASSETS" | grep -qx latest.yml && echo "$ASSETS" | grep -qx latest-linux.yml; then
-              echo "The draft carries the Electron feeds too. Publish it as Latest:"
-              echo; echo '```'; echo "gh release edit $TAG --draft=false --latest"; echo '```'
+              echo "The draft carries the Electron feeds too: check the packages they name, then publish it as Latest:"
+              echo; echo '```'; echo "$PUBLISH --latest"; echo '```'
             else
               echo "**Do not publish this stable release as Latest yet.** Installed Electron copies read the release marked"
               echo "Latest and find no latest-mac.yml, latest.yml and latest-linux.yml in it; add them, with the packages"
-              echo "they name, first."
+              echo "they name, first. A published release becomes Latest unless told otherwise; to publish it as it is:"
+              echo; echo '```'; echo "$PUBLISH --latest=false"; echo '```'
             fi
             echo
             echo "The MSIX is in this run's artifacts, not on the release page."
