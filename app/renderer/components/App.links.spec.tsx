@@ -1,15 +1,18 @@
 // block ids are random, and they would land in the markup
-jest.mock('nanoid', () => ({ nanoid: () => 'id' }))
+vi.mock('nanoid', () => ({ nanoid: () => 'id' }))
 
+import React from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 
-// App takes ipcRenderer from window.require('electron') when it loads: set it before requiring App
-const ipcRenderer = { on: jest.fn(), invoke: jest.fn(() => new Promise(() => {})) }
-;(window as any).require = jest.fn(() => ({ ipcRenderer, BrowserWindow: 'MOCKED@' }))
-const { onConvertSource } = require('./App')
+import { onConvertSource } from './App'
+import { setPlatform } from '../platform'
+import { fakePlatform } from '../../../t/fake-platform'
+
+// pictures are never answered here: the links are what is looked at
+beforeAll(() => setPlatform(fakePlatform({ readMediaAsDataUrl: () => new Promise(() => {}) })))
 
 const markup = (text: string, includeReader?: (path: string, baseDir?: string) => string | null) =>
-  renderToStaticMarkup(onConvertSource(text, '/docs/main.podlite', true, includeReader).result)
+  renderToStaticMarkup(onConvertSource(text, '/docs/main.podlite', true, includeReader).result as React.ReactElement)
 
 const hrefs = (html: string) => Array.from(html.matchAll(/<a [^>]*href="([^"]*)"/g)).map(m => m[1])
 
@@ -69,7 +72,7 @@ describe('links in the preview and the export', () => {
   it('a file: link from the home directory and an absolute one', () => {
     const html = markup('=para\nL<a|file:/abs/a.podlite> L<b|file:~/b.podlite>\n')
     expect(hrefs(html)).toContain('file:/abs/a.podlite')
-    expect(hrefs(html)).toContain(`file://${require('os').homedir()}/b.podlite`)
+    expect(hrefs(html)).toContain('file:///home/user/b.podlite')
   })
 })
 

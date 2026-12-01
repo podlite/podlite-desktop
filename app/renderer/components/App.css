@@ -165,3 +165,20 @@ a {
 .cm-header-3 {
     font-size: 110%;
 }
+/* A local video the Linux preview does not read (over 100 MB, alone or with the others of the document):
+   the words in place of a player that would not start (video-retry.ts marks the element) */
+.image_block video[data-video-refused] {
+  display: none;
+}
+.image_block:has(video[data-video-refused='file'])::after {
+  content: 'This video is over 100 MB: the preview on Linux does not play it.';
+}
+.image_block:has(video[data-video-refused='document'])::after {
+  content: 'The videos of this document are over 100 MB together: the preview on Linux does not play this one.';
+}
+.image_block:has(video[data-video-refused])::after {
+  display: block;
+  padding: 0.5em 0;
+  font-style: italic;
+  opacity: 0.7;
+}

@@ -4,6 +4,9 @@
 *.map
 /release/
 /build
+/dist
+/src-tauri/target
+/src-tauri/gen
 
 # dependencies
 /node_modules
@@ -30,3 +33,6 @@
 !.yarn/versions
 *provision*
 release-stores/
+
+# the Tahoe icon catalog, compiled on every macOS build (src-tauri/icons/make-tahoe-icon.sh)
+src-tauri/icons/build/

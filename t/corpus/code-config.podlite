@@ -1,0 +1,10 @@
+=begin pod
+=config code :lang<javascript>
+
+=head1 Configured code
+
+=begin code
+const configured = true;
+=end code
+
+=end pod

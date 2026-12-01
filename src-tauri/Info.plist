@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <!-- the Tahoe icon from Assets.car (icons/make-tahoe-icon.sh, copied in by tauri.macos.conf.json); CFBundleIconFile
+       (icon.icns) stays for earlier macOS -->
+  <key>CFBundleIconName</key>
+  <string>Podlite</string>
+</dict>
+</plist>

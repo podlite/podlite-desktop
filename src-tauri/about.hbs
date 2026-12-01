@@ -1,0 +1,21 @@
+# Third-party licenses — Rust components
+
+Podlite bundles the open-source Rust crates listed below. Full license texts follow, grouped by license.
+
+{{#each licenses}}
+## {{name}}
+
+Used by:
+{{#each used_by}}
+- `{{crate.name}} {{crate.version}}`
+{{/each}}
+
+<details><summary>License text</summary>
+
+```text
+{{text}}
+```
+
+</details>
+
+{{/each}}

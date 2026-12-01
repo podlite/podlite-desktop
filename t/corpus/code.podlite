@@ -1,0 +1,17 @@
+=begin pod
+=head1 Code
+
+=begin code :lang<raku>
+my $greeting = 'hello';
+say $greeting;
+=end code
+
+=begin code
+plain code without a language
+=end code
+
+=begin code :lang<raku> :caption('A captioned block')
+say 'with a caption';
+=end code
+
+=end pod

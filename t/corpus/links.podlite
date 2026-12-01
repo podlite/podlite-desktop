@@ -1,0 +1,11 @@
+=begin pod
+=head1 Links
+
+=head2 Target
+
+=para
+A relative file L<x|file:sub/x.podlite>, a home file L<h|file:~/h.podlite>,
+a web link L<site|https://example.org :title<hint>>, a new window L<n|https://example.org/n :new>,
+and an anchor L<to the target|#Target>.
+
+=end pod
