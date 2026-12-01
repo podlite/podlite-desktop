@@ -18,8 +18,8 @@ name: Release
 # its packages passed the checks an installed app makes.
 #
 # While installed Electron copies read the release marked Latest, that release must carry their feeds (latest*.yml and
-# the packages they name) as well as stable-latest.json: finalize prints the command that makes a stable release Latest
-# only when those files are in the draft.
+# the packages they name) as well as stable-latest.json: finalize writes them, reads them back from the draft, and prints
+# the command that makes a stable release Latest only when they name the bytes the draft serves.
 #
 # Actions are pinned to a commit (the same pins as ci.yml). Runner targets are repo variables (MACOS_RUNNER,
 # LINUX_RUNNER, WINDOWS_RUNNER), GitHub-hosted by default.
@@ -326,6 +326,38 @@ jobs:
             linux-x86_64="$D/podlite_${VERSION}_amd64.AppImage"
           gh release upload "v$VERSION" "$RUNNER_TEMP/$NAME"
 
+      # The feeds the installed Electron copies read (plan D-89): latest-mac.yml and latest-linux.yml name this build's
+      # universal zip and AppImage; latest.yml is the 0.9.0 release's own, with the installer it names, so the Windows
+      # copies, which refuse an unsigned package (D-103), see nothing newer and find the file the feed names (fork Р1)
+      - name: Electron feeds
+        run: |
+          set -euo pipefail
+          E="$RUNNER_TEMP/electron"
+          mkdir -p "$E"
+          gh release download "v$VERSION" --dir "$E" --pattern "podlite-$VERSION-universal-mac.zip" \
+            --pattern "podlite_${VERSION}_amd64.AppImage"
+          node scripts/release/electron-feeds.mjs --version "$VERSION" --out-dir "$E" \
+            mac="$E/podlite-$VERSION-universal-mac.zip" linux="$E/podlite_${VERSION}_amd64.AppImage"
+          gh release download v0.9.0 --dir "$E" --pattern latest.yml --pattern Podlite-Setup-0.9.0.exe
+          node scripts/release/electron-feeds.mjs legacy --dir "$E"
+          gh release upload "v$VERSION" "$E/latest-mac.yml" "$E/latest-linux.yml" "$E/latest.yml" "$E/Podlite-Setup-0.9.0.exe"
+
+      # The feeds as the draft serves them, read back with every file they name into an empty folder: the command that
+      # makes the release Latest is printed only when they name the served bytes (the mark below), as they are at this
+      # step; an asset replaced later is not covered. A failure here, or anywhere in finalize, leaves the draft as it is,
+      # with files of this run on it: the way back is a new draft (delete it and start the run again: prepare refuses an
+      # existing release), not a re-run of the job on the same draft, whose uploads would collide
+      - name: Check the Electron feeds
+        run: |
+          set -euo pipefail
+          B="$RUNNER_TEMP/back"
+          mkdir "$B"
+          gh release view "v$VERSION" --json assets --jq '.assets[].name' > "$RUNNER_TEMP/assets.txt"
+          gh release download "v$VERSION" --dir "$B" --pattern 'latest*.yml' --pattern "podlite-$VERSION-universal-mac.zip" \
+            --pattern "podlite_${VERSION}_amd64.AppImage" --pattern Podlite-Setup-0.9.0.exe
+          node scripts/release/electron-feeds.mjs check --version "$VERSION" --dir "$B" --assets "$RUNNER_TEMP/assets.txt"
+          touch "$RUNNER_TEMP/electron-feeds.checked"
+
       - name: Finish the draft
         run: |
           set -euo pipefail
@@ -335,7 +367,6 @@ jobs:
             gh release upload "$TAG" release-notes/assets/"$TAG"/*
           fi
           gh release edit "$TAG" --notes-file "$RUNNER_TEMP/notes/body.md"
-          ASSETS=$(gh release view "$TAG" --json assets --jq '.assets[].name')
           {
             echo "### $TAG is ready as a draft"
             echo
@@ -348,13 +379,16 @@ jobs:
             echo "check it first (git ls-remote --tags origin $TAG)."
             echo
             PUBLISH="gh release edit $TAG -R $GITHUB_REPOSITORY --target $GITHUB_SHA --draft=false"
-            if echo "$ASSETS" | grep -qx latest-mac.yml && echo "$ASSETS" | grep -qx latest.yml && echo "$ASSETS" | grep -qx latest-linux.yml; then
-              echo "The draft carries the Electron feeds too: check the packages they name, then publish it as Latest:"
+            # without the mark this step does not run at all (the check failed before it); the branch keeps the summary
+            # right if the steps are ever reordered
+            if [ -f "$RUNNER_TEMP/electron-feeds.checked" ]; then
+              echo "The draft carries the Electron feeds, read back and checked against the packages they name: install"
+              echo "the build, then publish it as Latest:"
               echo; echo '```'; echo "$PUBLISH --latest"; echo '```'
             else
               echo "**Do not publish this stable release as Latest yet.** Installed Electron copies read the release marked"
-              echo "Latest and find no latest-mac.yml, latest.yml and latest-linux.yml in it; add them, with the packages"
-              echo "they name, first. A published release becomes Latest unless told otherwise; to publish it as it is:"
+              echo "Latest, and its latest-mac.yml, latest.yml and latest-linux.yml were not checked against the packages"
+              echo "they name. A published release becomes Latest unless told otherwise; to publish it as it is:"
               echo; echo '```'; echo "$PUBLISH --latest=false"; echo '```'
             fi
             echo

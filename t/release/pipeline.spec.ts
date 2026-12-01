@@ -1,5 +1,7 @@
 // The configuration each kind of build gets, and the order of the release workflow's jobs.
-import { readFileSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 // @ts-ignore the release scripts are plain modules
 import {
@@ -206,6 +208,159 @@ describe('the release workflow', () => {
       const broken = text.replace(from, to)
       expect(broken).not.toBe(text)
       expect(targetProblems(broken)).toContain(problem)
+    }
+  })
+
+  // the Electron feeds: written after the Tauri feed, read back from the draft by the check, which alone leaves the mark the
+  // --latest branch of the summary depends on (not the names of the draft's files)
+  function electronFeedProblems(text: string) {
+    const out: string[] = []
+    const list = steps(text).finalize
+    const at = (name: string) => list.findIndex(step => new RegExp(`- name: ${name}\\s*$`, 'm').test(step))
+    const order = ['Feed', 'Electron feeds', 'Check the Electron feeds', 'Finish the draft'].map(at)
+    if (order.some(i => i < 0) || order.some((i, k) => k > 0 && i <= order[k - 1])) out.push('order')
+    const MARK = '$RUNNER_TEMP/electron-feeds.checked'
+    const marking = list.filter(step => step.includes(`touch "${MARK}"`))
+    const check = list[at('Check the Electron feeds')] || ''
+    if (marking.length !== 1 || marking[0] !== check) out.push('mark')
+    const lines = check.split('\n').map(l => l.trim())
+    const run = lines.findIndex(l => /^node scripts\/release\/electron-feeds\.mjs check /.test(l))
+    if (run < 0 || run > lines.findIndex(l => l.startsWith('touch '))) out.push('check')
+    const finish = list[at('Finish the draft')] || ''
+    const branch = /if (.*); then\n\s*echo "The draft carries the Electron feeds/.exec(finish)
+    if (!branch || branch[1] !== `[ -f "${MARK}" ]`) out.push('branch')
+    return out
+  }
+
+  test('the Electron feeds are written, read back and checked before the summary offers --latest, by the mark alone', () => {
+    expect(electronFeedProblems(text)).toEqual([])
+  })
+
+  test('a mark before the check or by the writing step, a check after the summary or a --latest branch by file names is caught', () => {
+    const list = steps(text).finalize
+    const check = list.find(s => /- name: Check the Electron feeds/.test(s))!
+    const finish = list.find(s => /- name: Finish the draft/.test(s))!
+    const cases: [string, string][] = [
+      // the mark before the check has run
+      [text.replace('mkdir "$B"', 'mkdir "$B"\n          touch "$RUNNER_TEMP/electron-feeds.checked"'), 'check'],
+      [
+        text.replace(
+          'gh release upload "v$VERSION" "$E/latest-mac.yml"',
+          'touch "$RUNNER_TEMP/electron-feeds.checked"\n          gh release upload "v$VERSION" "$E/latest-mac.yml"',
+        ),
+        'mark',
+      ],
+      [text.replace(check, '').replace(finish, finish + '\n' + check), 'order'],
+      [text.replace(/\n\s*node scripts\/release\/electron-feeds\.mjs check [^\n]*/, ''), 'check'],
+      [
+        text.replace(
+          'if [ -f "$RUNNER_TEMP/electron-feeds.checked" ]; then',
+          'if gh release view "$TAG" --json assets --jq ".assets[].name" | grep -qx latest-mac.yml; then',
+        ),
+        'branch',
+      ],
+    ]
+    for (const [broken, problem] of cases) {
+      expect(broken).not.toBe(text)
+      expect(electronFeedProblems(broken)).toContain(problem)
+    }
+  })
+
+  // The check step itself, run by bash with gh and node replaced by stubs that log their arguments and end with the code
+  // asked: the mark must follow a download from the draft into a folder made by the step and a check of that folder, both
+  // ending with 0 (a check of local copies, a missing readback or a check whose failure is ignored leaves a mark too soon)
+  function runCheck(text: string, codes: { download: number; check: number }) {
+    const step = steps(text).finalize.find(s => /- name: Check the Electron feeds\s*$/m.test(s))!
+    const script = step
+      .split('\n')
+      .slice(step.split('\n').findIndex(l => /^\s*run: \|\s*$/.test(l)) + 1)
+      .map(l => l.replace(/^ {10}/, ''))
+      .join('\n')
+    const dir = mkdtempSync(join(tmpdir(), 'check-step-'))
+    try {
+      const bin = join(dir, 'bin')
+      execFileSync('mkdir', [bin, join(dir, 'temp')])
+      const log = join(dir, 'calls')
+      const stub = (name: string, body: string) => {
+        writeFileSync(join(bin, name), `#!/bin/bash\nprintf '%s\\n' "${name} $*" >> "${log}"\n${body}\n`)
+        chmodSync(join(bin, name), 0o755)
+      }
+      // the draft serves bytes of its own; the step's writing folder holds other bytes under the same name
+      stub(
+        'gh',
+        `case "$2" in view) echo latest-mac.yml ;; download)
+          [ ${codes.download} = 0 ] || exit ${codes.download}
+          while [ $# -gt 0 ]; do [ "$1" = --dir ] && echo served > "$2/latest-mac.yml"; shift; done ;; esac`,
+      )
+      stub(
+        'node',
+        `while [ $# -gt 0 ]; do [ "$1" = --dir ] && grep -rqx local "$2" && echo "checked local bytes" >> "${log}"; shift; done
+        exit ${codes.check}`,
+      )
+      execFileSync('mkdir', [join(dir, 'temp', 'electron')])
+      writeFileSync(join(dir, 'temp', 'electron', 'latest-mac.yml'), 'local\n')
+      let code = 0
+      try {
+        execFileSync('bash', ['-c', script], {
+          env: { PATH: `${bin}:/usr/bin:/bin`, VERSION: '0.10.0', RUNNER_TEMP: join(dir, 'temp') },
+          stdio: 'ignore',
+        })
+      } catch (e: any) {
+        code = e.status
+      }
+      const calls = existsSync(log) ? readFileSync(log, 'utf8').trim().split('\n') : []
+      const marked = existsSync(join(dir, 'temp', 'electron-feeds.checked'))
+      const back = join(dir, 'temp', 'back')
+      const download = calls.findIndex(c => c.startsWith(`gh release download v0.10.0 --dir ${back} `))
+      const check = calls.findIndex(c =>
+        c.startsWith(`node scripts/release/electron-feeds.mjs check --version 0.10.0 --dir ${back} `),
+      )
+      return { code, marked, readback: download >= 0 && check > download && !calls.includes('checked local bytes') }
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  }
+
+  function checkStepProblems(text: string) {
+    const out: string[] = []
+    const ok = runCheck(text, { download: 0, check: 0 })
+    if (!ok.marked || ok.code !== 0) out.push('no mark when both pass')
+    if (!ok.readback) out.push('no readback')
+    if (runCheck(text, { download: 1, check: 0 }).marked) out.push('mark after a failed download')
+    if (runCheck(text, { download: 0, check: 1 }).marked) out.push('mark after a failed check')
+    return out
+  }
+
+  test('the check step marks only after the draft was read back into its own folder and checked, both passing', () => {
+    expect(checkStepProblems(text)).toEqual([])
+  })
+
+  test('a check of local copies, a readback left out or a failure of the check ignored is caught by running the step', () => {
+    const cases: [string, string][] = [
+      [
+        text.replace(
+          /gh release download "v\$VERSION" --dir "\$B" [^\n]*\n[^\n]*Podlite-Setup-0\.9\.0\.exe\n/,
+          'cp -r "$RUNNER_TEMP/electron/." "$B"\n',
+        ),
+        'no readback',
+      ],
+      [text.replace(/(electron-feeds\.mjs check [^\n]*)/, '$1 || true'), 'mark after a failed check'],
+      // the right download, then the written copies over it (Sol, round 2 of the plan)
+      [
+        text.replace(
+          /(--pattern Podlite-Setup-0\.9\.0\.exe\n)(\s*node scripts\/release\/electron-feeds\.mjs check)/,
+          '$1          cp -r "$RUNNER_TEMP/electron/." "$B"\n$2',
+        ),
+        'no readback',
+      ],
+      [
+        text.replace('set -euo pipefail\n          B="$RUNNER_TEMP/back"', 'B="$RUNNER_TEMP/back"'),
+        'mark after a failed download',
+      ],
+    ]
+    for (const [broken, problem] of cases) {
+      expect(broken).not.toBe(text)
+      expect(checkStepProblems(broken)).toContain(problem)
     }
   })
 
