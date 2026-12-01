@@ -809,7 +809,23 @@ fn append_items(
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
+// An Electron copy that took this AppImage from its feed puts it in place when it quits and runs it once with these two
+// variables, waiting for it to end (electron-updater 6.8.9, AppImageUpdater: a start that only installs the desktop
+// integration and leaves). This app has nothing to install: it ends before anything else, so the Electron process is not
+// held and the start leaves no session and no import mark; the next start of its own imports the Electron session (plan D-89)
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn install_only_start(silent: Option<&str>, exit_after: Option<&str>) -> bool {
+    silent == Some("true") && exit_after == Some("true")
+}
+
 pub fn run() {
+    #[cfg(target_os = "linux")]
+    if install_only_start(
+        std::env::var("APPIMAGE_SILENT_INSTALL").ok().as_deref(),
+        std::env::var("APPIMAGE_EXIT_AFTER_INSTALL").ok().as_deref(),
+    ) {
+        return;
+    }
     let builder = tauri::Builder::default();
     // one app at a time (except the Mac App Store build, D-93): a second launch hands its documents, or a wish to
     // come to the front, to this one and ends; the plugin goes first, as it asks
@@ -951,6 +967,27 @@ mod tests {
         assert!(plugin < run.find("tauri_plugin_opener::init").unwrap(), "it comes before the other plugins");
         let list = &source[source.find("generate_handler![").unwrap()..];
         assert!(list[..list.find("])").unwrap()].contains("page_ready"), "page_ready is registered");
+    }
+
+    // only the start an Electron copy makes after putting this AppImage in place ends at once, and before the app is built
+    #[test]
+    fn the_install_only_start_of_an_electron_copy_ends_before_anything() {
+        assert!(install_only_start(Some("true"), Some("true")));
+        for (silent, exit_after) in [
+            (None, None),
+            (Some("true"), None),
+            (None, Some("true")),
+            (Some("true"), Some("")),
+            (Some("true"), Some("false")),
+            (Some("1"), Some("1")),
+        ] {
+            assert!(!install_only_start(silent, exit_after), "{silent:?} {exit_after:?}");
+        }
+        let source = include_str!("lib.rs");
+        let run = &source[source.find("pub fn run()").unwrap()..];
+        let guard = run.find("if install_only_start(").unwrap();
+        assert!(guard < run.find("tauri::Builder::default()").unwrap(), "the guard comes before the app is built");
+        assert!(run[..guard].contains("#[cfg(target_os = \"linux\")]"), "the guard is for Linux only");
     }
 
     #[test]
