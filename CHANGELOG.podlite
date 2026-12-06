@@ -10,6 +10,7 @@
 
 =item Podlite Desktop now runs on Tauri instead of Electron. One download serves both Apple silicon and Intel Macs
 =item Podlite 0.9.0 on macOS and Linux updates itself to this release and reopens the windows it had open; on a Mac, C<.podlite> and C<.md> files keep opening in Podlite
+=item on Linux, Podlite 0.9.0 sometimes saves an empty session while it updates; this release then opens without the previous windows
 =item on Windows, Podlite 0.9.0 does not update itself to this release; install it from this page
 =item update the Podlite libraries to the 0.2.0 release: Cmd- or Ctrl-click on an C«L<>» link in the editor opens it again, a display formula in the preview is drawn when MathJax finishes loading while the formula waits for it, and a selector names a C<=data-table> by C<data-table> rather than C<table>
 =item update the Podlite libraries to the 0.1.0 release: a picture pasted or dropped into a Podlite document is written as C«=for picture :src<…>», and a C<=picture> with no source set shows its text as the caption
