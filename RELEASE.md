@@ -27,6 +27,8 @@ leaves that package out and does not hold up the direct-download release.
    them at `https://github.com/podlite/podlite-desktop/releases/download/v<version>/<file>`.
    The workflow uploads everything from that folder as assets of the same release,
    so the links resolve once it is published and nothing lands in the repo tree.
+   Compress the images before you commit them, and call a compression lossless only
+   when the size and every decoded channel of every pixel match the original.
 4. Commit both.
 5. Tag and push:
 
