@@ -24,7 +24,7 @@
 =item update the Podlite libraries to the v0.0.105 release: a table row between two C<====> rules is no longer coloured as a heading, and switching documents while typing no longer moves the caret to the end of the file
 =item links in a table of contents lead to the right heading when two headings have the same text, and a link keeps its title, its language and the C<:new> and C<:download> settings
 =item a picture written with C«P<>», like any other picture, is read through the app, and its caption inside hidden content stays hidden
-=item update dompurify to 3.4.18
+=item update dompurify to 3.5.1 and fast-uri to 3.1.9
 
 =end pod
 
